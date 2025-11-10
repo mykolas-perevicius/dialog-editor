@@ -1,0 +1,4 @@
+2025-02-10
+- Implemented keyboard shortcut support (focus, frame all, duplicate, snap toggle, delete).
+- Updated README controls table with the new shortcuts.
+- Verified with `cargo fmt`, `cargo check`, and `dx build --platform web`.

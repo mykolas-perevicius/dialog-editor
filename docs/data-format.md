@@ -1,0 +1,55 @@
+# Data Format
+
+The editor reads/writes a straightforward JSON array of `DialogNode` objects. Each node encodes both its narrative text and its structural links so other engines can rebuild the same conversation graph.
+
+```jsonc
+[
+  {
+    "id": "uuid",
+    "title": "Greeting",
+    "kind": "Dialog",
+    "position": { "x": 520.0, "y": 60.0 },
+    "speaker": "Elder Mira",
+    "text": "Welcome, traveler…",
+    "outputs": ["next-node-id"],
+    "choices": []
+  },
+  {
+    "id": "uuid",
+    "title": "How to respond",
+    "kind": "Choice",
+    "position": { "x": 900.0, "y": 40.0 },
+    "speaker": "Player",
+    "text": "How do you respond?",
+    "outputs": [],
+    "choices": [
+      { "id": "uuid", "label": "I come in peace.", "target": "node-id" }
+    ]
+  }
+]
+```
+
+## Field Reference
+
+| Field | Notes |
+| --- | --- |
+| `id` | Opaque UUID string. Use it as the stable reference when wiring connections. |
+| `title` | Friendly label shown inside nodes and search results. |
+| `kind` | `"Start"`, `"Dialog"`, `"Choice"`, or `"End"`. |
+| `position` | `{x, y}` float coordinates in canvas/world space (pixels). |
+| `speaker` | Optional display name; omit or set `null` for narrator text. |
+| `text` | Narrative line(s). Newlines are preserved. |
+| `outputs` | Ordered list of linear connections (non-choice nodes). |
+| `choices` | Only populated for `Choice` nodes. Each option can target a downstream node or leave `target` `null` until connected. |
+
+## Import Tips
+
+1. Click **Load** in the sidebar, paste JSON that matches the schema, and the canvas is replaced wholesale.
+2. Missing fields are defaulted (e.g., `outputs`/`choices` default to empty arrays).
+3. Unknown `kind` strings will fail to parse—validate ahead of time or guard with your own tooling.
+
+## Export Tips
+
+- Use the read-only **Export JSON** textarea to copy the current graph.
+- The JSON is already “pretty printed” for diff-friendly commits and handcrafted edits.
+- For RON or custom formats, deserialize using the same struct definition in `src/main.rs` and transform as needed.

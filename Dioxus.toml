@@ -1,0 +1,9 @@
+[application]
+name = "Dialog Editor"
+default_platform = "web"
+out_dir = "dist"
+asset_dir = "public"
+
+[web.app]
+title = "Dialog Editor"
+
