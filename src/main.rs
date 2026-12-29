@@ -8,12 +8,14 @@ mod draft;
 mod editor;
 mod export;
 mod model;
+mod panels;
 mod play;
 mod rules;
 mod twee;
 use draft::Draft;
 use editor::{DragState, GRID_SIZE, Graph};
 use model::*;
+use panels::{Player, RuleFields, TweeImport, VariablesPanel};
 use std::collections::HashMap;
 
 const CANVAS_EXTENT: f32 = 3600.0;
@@ -21,7 +23,6 @@ const NODE_WIDTH: f32 = 240.0;
 const NODE_HEIGHT: f32 = 150.0;
 const VIEWPORT_WIDTH: f32 = 1280.0;
 const VIEWPORT_HEIGHT: f32 = 720.0;
-const FRAME_MARGIN: f32 = 200.0;
 
 fn main() {
     dioxus::launch(App);
@@ -30,7 +31,18 @@ fn main() {
 #[component]
 fn App() -> Element {
     let mut nodes = use_signal(Draft::load);
-    let mut ui = use_signal(EditorUiState::default);
+    let mut ui = use_signal(|| {
+        let mut state = EditorUiState::default();
+        if narrow()
+            && let Some(first) = nodes.peek().nodes().first()
+        {
+            state.pan = Point {
+                x: 48. - first.position.x,
+                y: 32. - first.position.y,
+            };
+        }
+        state
+    });
     let mut last_cursor = use_signal(Point::default);
     let mut import_buffer = use_signal(String::new);
 
@@ -84,7 +96,9 @@ fn App() -> Element {
         .and_then(|selected| snapshot_nodes.iter().find(|n| &n.id == selected))
         .cloned();
     let inspector_panel = if count > 1 {
-        rsx! {p {class:"placeholder","Drag any selected card to move all {count}."}}
+        rsx! {
+            p { class: "placeholder", "Drag any selected card to move all {count}." }
+        }
     } else if let Some(node) = inspector_node.clone() {
         let node_id = node.id.clone();
         let title_node_id = node_id.clone();
@@ -108,7 +122,14 @@ fn App() -> Element {
                     placeholder: "Optional speaker",
                     oninput: move |evt: FormEvent| {
                         let value = evt.value();
-                        nodes.write().edit(|g| g.update(&speaker_node_id, |n| n.speaker = (!value.is_empty()).then_some(value)));
+                        nodes
+                            .write()
+                            .edit(|g| {
+                                g.update(
+                                    &speaker_node_id,
+                                    |n| n.speaker = (!value.is_empty()).then_some(value),
+                                )
+                            });
                     },
                 }
                 label { "Dialog Text" }
@@ -123,40 +144,62 @@ fn App() -> Element {
                 if node.kind == NodeKind::Choice {
                     div { class: "inspector-choice-editor",
                         h4 { "Choice Options" }
+                        details { class: "rule-help",
+                            summary { "How rules work" }
+                            p {
+                                "Define variables first. Show if checks every comma-separated comparison. On choice applies changes in order."
+                            }
+                            code { "coins >= 2, key == false" }
+                            p {
+                                "Use = to set, += to add, or -= to spend. Leave both fields blank for an ordinary choice."
+                            }
+                        }
                         {
-                            node.choices.iter().enumerate().map(|(idx, choice)| {
-                                let choice = choice.clone();
-                                let input_node_id = node_id.clone();
-                                let input_choice_id = choice.id.clone();
-                                let remove_node_id = node_id.clone();
-                                let remove_choice_id = choice.id.clone();
-                                rsx! {
-                                    div { class: "inspector-choice-row",
-                                        label { "Option {idx + 1}" }
-                                        input {
-                                            value: "{choice.label}",
-                                            oninput: move |evt: FormEvent| {
-                                                let value = evt.value();
-                                                nodes.write().edit(|g| g.label(&input_node_id, &input_choice_id, value));
-                                            },
-                                        }
-                                        RuleFields { nodes, node_id: node_id.clone(), choice: choice.clone() }
-                                        if let Some(target) = &choice.target {
-                                            small { "Target: {resolve_title(&title_lookup, target)}" }
-                                        } else {
-                                            small { class: "no-target", "Target: none" }
-                                        }
-                                        button {
-                                            class: "danger",
-                                            onclick: move |evt| {
-                                                evt.stop_propagation();
-                                                nodes.write().edit(|g| g.remove_choice(&remove_node_id, &remove_choice_id));
-                                            },
-                                            "Remove"
+                            node.choices
+                                .iter()
+                                .enumerate()
+                                .map(|(idx, choice)| {
+                                    let choice = choice.clone();
+                                    let input_node_id = node_id.clone();
+                                    let input_choice_id = choice.id.clone();
+                                    let remove_node_id = node_id.clone();
+                                    let remove_choice_id = choice.id.clone();
+                                    rsx! {
+                                        div { class: "inspector-choice-row",
+                                            label { "Option {idx + 1}" }
+                                            input {
+                                                value: "{choice.label}",
+                                                oninput: move |evt: FormEvent| {
+                                                    let value = evt.value();
+                                                    nodes.write().edit(|g| g.label(&input_node_id, &input_choice_id, value));
+                                                },
+                                            }
+                                            RuleFields { nodes, node_id: node_id.clone(), choice: choice.clone() }
+                                            label { "Destination" }
+                                            select {
+                                                aria_label: "Destination",
+                                                value: choice.target.clone().unwrap_or_default(),
+                                                onchange: {
+                                                    let id = node_id.clone();
+                                                    let option = choice.id.clone();
+                                                    move |e| nodes.write().edit(|g| g.target(&id, &option, e.value()))
+                                                },
+                                                option { value: "", "No target" }
+                                                for dest in &snapshot_nodes {
+                                                    option { value: dest.id.clone(), "{dest.title}" }
+                                                }
+                                            }
+                                            button {
+                                                class: "danger",
+                                                onclick: move |evt| {
+                                                    evt.stop_propagation();
+                                                    nodes.write().edit(|g| g.remove_choice(&remove_node_id, &remove_choice_id));
+                                                },
+                                                "Remove"
+                                            }
                                         }
                                     }
-                                }
-                            })
+                                })
                         }
                         button {
                             class: "ghost",
@@ -176,10 +219,7 @@ fn App() -> Element {
                         },
                         "Focus Node"
                     }
-                    button {
-                        onclick: move |_| duplicate_selection(nodes, ui),
-                        "Duplicate"
-                    }
+                    button { onclick: move |_| duplicate_selection(nodes, ui), "Duplicate" }
                     button {
                         class: "danger",
                         onclick: move |_| delete_selection(nodes, ui),
@@ -220,11 +260,17 @@ fn App() -> Element {
             last_cursor.set(cursor);
 
             if let Some(drag) = drag_state {
+                if (cursor.x - drag.pointer_start.x).hypot(cursor.y - drag.pointer_start.y) < 4.
+                    && drag.preview == drag.node_start
+                {
+                    return;
+                }
                 if let Some(active) = &mut ui.write().dragging {
                     active.preview = drag.position(cursor, zoom, snap_to_grid);
                 }
             } else if let Some(panning) = pan_state {
                 let mut state = ui.write();
+                state.moved = true;
                 state.pan = Point {
                     x: panning.pan_start.x + (cursor.x - panning.pointer_start.x),
                     y: panning.pan_start.y + (cursor.y - panning.pointer_start.y),
@@ -277,6 +323,10 @@ fn App() -> Element {
     let deselect_canvas = {
         move |_| {
             let mut state = ui.write();
+            if state.moved {
+                state.moved = false;
+                return;
+            }
             if state.connecting.is_some() {
                 state.connecting = None;
             } else {
@@ -340,61 +390,111 @@ fn App() -> Element {
 
     rsx! {
         style { "{STYLE}" }
-        div {
-            class: "app-shell",
-            tabindex: "0",
-            onkeydown: handle_key,
+        div { class: "app-shell", tabindex: "0", onkeydown: handle_key,
             div { class: "app-header",
-                h1 { "Dioxus Dialog Editor" }
+                h1 { "Dialog Editor" }
                 div { class: "header-actions",
                     span { class: "save-status", role: "status", "{status}" }
-                    button { class: "secondary", disabled: !can_undo, title: "Ctrl+Z", onclick: move |_| step(nodes, ui, false), "Undo" }
-                    button { class: "secondary", disabled: !can_redo, title: "Ctrl+Shift+Z", onclick: move |_| step(nodes, ui, true), "Redo" }
-                    button { class: "ghost", onclick: move |_| {
-                        if web_sys::window().is_some_and(|w| w.confirm_with_message("Replace the browser draft with a blank canvas? You can undo until you reload.").unwrap_or(false)) {
-                            nodes.write().fresh();
-                            ui.set(EditorUiState::default());
-                            import_buffer.set(String::new());
-                            import_error.set(String::new());
-                        }
-                    }, "Start fresh" }
+                    button {
+                        class: "secondary",
+                        disabled: !can_undo,
+                        title: "Ctrl+Z",
+                        onclick: move |_| step(nodes, ui, false),
+                        "Undo"
+                    }
+                    button {
+                        class: "secondary",
+                        disabled: !can_redo,
+                        title: "Ctrl+Shift+Z",
+                        onclick: move |_| step(nodes, ui, true),
+                        "Redo"
+                    }
+                    button {
+                        class: "ghost",
+                        onclick: move |_| {
+                            if web_sys::window()
+                                .is_some_and(|w| {
+                                    w.confirm_with_message(
+                                            "Replace the browser draft with a blank canvas? You can undo until you reload.",
+                                        )
+                                        .unwrap_or(false)
+                                })
+                            {
+                                nodes.write().fresh();
+                                ui.set(EditorUiState::default());
+                                import_buffer.set(String::new());
+                                import_error.set(String::new());
+                            }
+                        },
+                        "Start fresh"
+                    }
                     button { onclick: move |_| playing.set(true), "Play" }
-                    button { class: "share", onclick: move |_| {
-                        if let Err(message) = export::download(nodes.read().nodes())
-                            && let Some(window) = web_sys::window() { let _ = window.alert_with_message(message); }
-                    }, "Export playable story" }
+                    button {
+                        class: "share",
+                        onclick: move |_| {
+                            if let Err(message) = export::download(nodes.read().nodes())
+                                && let Some(window) = web_sys::window()
+                            {
+                                let _ = window.alert_with_message(message);
+                            }
+                        },
+                        "Export playable story"
+                    }
                     span { "Nodes: {snapshot_nodes.len()}" }
                     span { "Zoom: {zoom_display}" }
                 }
             }
             if nodes.read().conflict {
-                div {class:"conflict",
-                    span {"Keep this tab open until you choose a draft."}
-                    button { onclick:move |_|{
-                        if web_sys::window().is_some_and(|w|w.confirm_with_message("Replace the shared browser draft with this tab’s version?").unwrap_or(false)){
-                            nodes.write().keep_tab_copy();
-                        }
-                    },"Keep this tab"}
-                    button { class:"secondary",onclick:move |_|{
-                        if web_sys::window().is_some_and(|w|w.confirm_with_message("Replace this tab’s edits with the browser draft?").unwrap_or(false)){
-                            nodes.write().use_browser_copy();
-                            ui.set(EditorUiState::default());
-                        }
-                    },"Load browser draft"}
+                div { class: "conflict",
+                    span { "Keep this tab open until you choose a draft." }
+                    button {
+                        onclick: move |_| {
+                            if web_sys::window()
+                                .is_some_and(|w| {
+                                    w.confirm_with_message(
+                                            "Replace the shared browser draft with this tab’s version?",
+                                        )
+                                        .unwrap_or(false)
+                                })
+                            {
+                                nodes.write().keep_tab_copy();
+                            }
+                        },
+                        "Keep this tab"
+                    }
+                    button {
+                        class: "secondary",
+                        onclick: move |_| {
+                            if web_sys::window()
+                                .is_some_and(|w| {
+                                    w.confirm_with_message(
+                                            "Replace this tab’s edits with the browser draft?",
+                                        )
+                                        .unwrap_or(false)
+                                })
+                            {
+                                nodes.write().use_browser_copy();
+                                ui.set(EditorUiState::default());
+                            }
+                        },
+                        "Load browser draft"
+                    }
                 }
             }
             div { class: "content",
                 div {
                     class: "canvas",
                     onpointermove: handle_pointer_move,
-                    onpointerup: stop_dragging, onpointercancel: stop_dragging,
+                    onpointerup: stop_dragging,
+                    onpointercancel: stop_dragging,
                     onpointerleave: stop_dragging,
                     onclick: deselect_canvas,
                     onwheel: handle_wheel,
                     onpointerdown: {
                         move |evt: PointerEvent| {
                             let button = pointer_button(&evt);
-                            if button == Some(MouseButton::Auxiliary) {
+                            if matches!(button, Some(MouseButton::Auxiliary | MouseButton::Primary)) {
+                                ui.write().moved = false;
                                 let cursor = pointer_position(&evt);
                                 let mut state = ui.write();
                                 last_cursor.set(cursor);
@@ -407,13 +507,34 @@ fn App() -> Element {
                     },
                     oncontextmenu: move |evt| evt.stop_propagation(),
                     style: format!("background-position: {grid_offset};", grid_offset = canvas_grid_offset),
-                    div { class: "canvas-inner",
+                    div {
+                        class: "zoom-controls",
+                        onpointerdown: move |e| e.stop_propagation(),
+                        onclick: move |e| e.stop_propagation(),
+                        button {
+                            aria_label: "Zoom out",
+                            onclick: move |_| zoom_by(ui, 0.8),
+                            "−"
+                        }
+                        button {
+                            aria_label: "Fit story",
+                            onclick: move |_| frame_all_nodes(nodes, ui),
+                            "{zoom_display}"
+                        }
+                        button {
+                            aria_label: "Zoom in",
+                            onclick: move |_| zoom_by(ui, 1.25),
+                            "+"
+                        }
+                    }
+                    div {
+                        class: "canvas-inner",
                         style: format!(
                             "width: {0}px; height: {0}px; transform: translate({2}px, {3}px) scale({1});",
                             CANVAS_EXTENT,
                             snapshot_ui.zoom,
                             snapshot_ui.pan.x,
-                            snapshot_ui.pan.y
+                            snapshot_ui.pan.y,
                         ),
                         svg {
                             class: "connection-layer",
@@ -421,206 +542,276 @@ fn App() -> Element {
                             width: CANVAS_EXTENT as f64,
                             height: CANVAS_EXTENT as f64,
                             {
-                                connection_paths.iter().enumerate().map(|(idx, path)| {
+                                connection_paths
+                                    .iter()
+                                    .enumerate()
+                                    .map(|(idx, path)| {
+                                        rsx! {
+                                            path {
+                                                key: "conn-{idx}",
+                                                d: "{bezier_path(path.start, path.end)}",
+                                                stroke: "{path.color}",
+                                                fill: "transparent",
+                                                stroke_width: "2",
+                                            }
+                                        }
+                                    })
+                            }
+                        }
+                        {
+                            snapshot_nodes
+
+                                .iter()
+                                .map(|node_ref| {
+                                    let node = node_ref.clone();
+                                    let connecting_state = connecting_snapshot.clone();
+                                    let is_selected = snapshot_ui.selection.contains(&node.id);
+                                    let is_connecting_source = match &connecting_state {
+                                        Some(ConnectionSource::Output { node_id }) => node_id == &node.id,
+                                        Some(ConnectionSource::Choice { node_id, .. }) => node_id == &node.id,
+                                        None => false,
+                                    };
+                                    let disable_output_connect = matches!(
+                                        &connecting_state,
+                                        Some(ConnectionSource::Output { node_id })
+                                        if node_id == &node.id
+                                    );
+                                    let mut class_tokens = vec!["node-card".to_string()];
+                                    if is_selected {
+                                        class_tokens.push("selected".into());
+                                    }
+                                    if is_connecting_source {
+                                        class_tokens.push("connecting".into());
+                                    }
+                                    let class_attr = class_tokens.join(" ");
+                                    let node_style = format!(
+                                        "left: {}px; top: {}px;",
+                                        node.position.x,
+                                        node.position.y,
+                                    );
                                     rsx! {
-                                        path {
-                                            key: "conn-{idx}",
-                                            d: "{bezier_path(path.start, path.end)}",
-                                            stroke: "{path.color}",
-                                            fill: "transparent",
-                                            stroke_width: "2",
+                                        div {
+                                            key: "{node.id}",
+                                            class: "{class_attr}",
+                                            style: "{node_style}",
+                                            onclick: {
+                                                let mut ui_signal = ui;
+                                                let mut nodes_signal = nodes;
+                                                let node_id = node.id.clone();
+                                                move |evt| {
+                                                    evt.stop_propagation();
+                                                    show_inspector();
+                                                    let mut state = ui_signal.write();
+                                                    if let Some(source) = state.connecting.clone() {
+                                                        state.connecting = None;
+                                                        state.selection = vec![node_id.clone()];
+                                                        drop(state);
+                                                        nodes_signal.write().edit(|g| g.connect(&source, &node_id));
+                                                    } else if state.moved {
+                                                        state.moved = false;
+                                                    } else if state.multi
+                                                        || evt
+                                                            .modifiers()
+                                                            .intersects(Modifiers::SHIFT | Modifiers::CONTROL | Modifiers::META)
+                                                    {
+                                                        if let Some(i) = state.selection.iter().position(|id| id == &node_id) {
+                                                            state.selection.remove(i);
+                                                        } else {
+                                                            state.selection.push(node_id.clone());
+                                                        }
+                                                    } else {
+                                                        state.selection = vec![node_id.clone()];
+                                                    }
+                                                }
+                                            },
+                                            onpointerdown: {
+                                                let mut ui_signal = ui;
+                                                let node_id = node.id.clone();
+                                                move |evt: PointerEvent| {
+                                                    evt.stop_propagation();
+                                                    let cursor = pointer_position(&evt);
+                                                    let button = pointer_button(&evt);
+                                                    if button == Some(MouseButton::Primary) {
+                                                        let mut state = ui_signal.write();
+                                                        last_cursor.set(cursor);
+                                                        state.moved = false;
+                                                        state.dragging = Some(DragState {
+                                                            node_id: node_id.clone(),
+                                                            pointer_start: cursor,
+                                                            node_start: node.position,
+                                                            preview: node.position,
+                                                        });
+                                                    } else if button == Some(MouseButton::Auxiliary) {
+                                                        let mut state = ui_signal.write();
+                                                        last_cursor.set(cursor);
+                                                        state.panning = Some(PanState {
+                                                            pointer_start: cursor,
+                                                            pan_start: state.pan,
+                                                        });
+                                                    }
+                                                }
+                                            },
+                                            div { class: "node-header",
+                                                span { class: "node-kind {node.kind.class_name()}", "{node.kind.label()}" }
+                                                strong { "{node.title}" }
+                                            }
+                                            if let Some(speaker) = &node.speaker {
+                                                p { class: "node-speaker", "{speaker}" }
+                                            }
+                                            p { class: "node-preview", "{truncate_text(&node.text, 120)}" }
+                                            div { class: "node-actions",
+                                                if matches!(node.kind, NodeKind::Start | NodeKind::Dialog) {
+                                                    button {
+                                                        onclick: {
+                                                            let mut ui_signal = ui;
+                                                            let node_id = node.id.clone();
+                                                            move |evt| {
+                                                                evt.stop_propagation();
+                                                                let mut state = ui_signal.write();
+                                                                state.connecting = Some(ConnectionSource::Output {
+                                                                    node_id: node_id.clone(),
+                                                                });
+                                                            }
+                                                        },
+                                                        disabled: disable_output_connect,
+                                                        "Connect"
+                                                    }
+                                                }
+                                                if node.kind == NodeKind::Choice {
+                                                    button {
+                                                        onclick: {
+                                                            let node_id = node.id.clone();
+                                                            move |evt| {
+                                                                evt.stop_propagation();
+                                                                nodes.write().edit(|g| g.add_choice(&node_id));
+                                                            }
+                                                        },
+                                                        "Add Choice"
+                                                    }
+                                                }
+                                            }
+                                            if node.kind == NodeKind::Choice {
+                                                div { class: "choice-list",
+                                                    {
+                                                        node.choices
+                                                            .iter()
+                                                            .enumerate()
+                                                            .map(|(idx, choice)| {
+                                                                let choice = choice.clone();
+                                                                let node_id = node.id.clone();
+                                                                let mut ui_signal = ui;
+                                                                rsx! {
+                                                                    div { class: "choice-row",
+                                                                        span { "{idx + 1}. {choice.label}" }
+                                                                        if let Some(target) = &choice.target {
+                                                                            span { class: "choice-target", "→ {resolve_title(&title_lookup, target)}" }
+                                                                        } else {
+                                                                            span { class: "choice-target none", "No target" }
+                                                                        }
+                                                                        button {
+                                                                            onclick: move |evt| {
+                                                                                evt.stop_propagation();
+                                                                                let mut state = ui_signal.write();
+                                                                                state.connecting = Some(ConnectionSource::Choice {
+                                                                                    node_id: node_id.clone(),
+                                                                                    choice_id: choice.id.clone(),
+                                                                                });
+                                                                            },
+                                                                            "Connect"
+                                                                        }
+                                                                    }
+                                                                }
+                                                            })
+                                                    }
+                                                }
+                                            }
                                         }
                                     }
                                 })
-                            },
-                        },
-                        {
-                            snapshot_nodes.iter().map(|node_ref| {
-                                let node = node_ref.clone();
-
-                                let connecting_state = connecting_snapshot.clone();
-                                let is_selected = snapshot_ui.selection.contains(&node.id);
-                                let is_connecting_source = match &connecting_state {
-                                    Some(ConnectionSource::Output { node_id }) => node_id == &node.id,
-                                    Some(ConnectionSource::Choice { node_id, .. }) => node_id == &node.id,
-                                    None => false,
-                                };
-                                let disable_output_connect = matches!(node.kind, NodeKind::Choice | NodeKind::End) || matches!(
-                                    &connecting_state,
-                                    Some(ConnectionSource::Output { node_id }) if node_id == &node.id
-                                );
-                                let mut class_tokens = vec!["node-card".to_string()];
-                                if is_selected {
-                                    class_tokens.push("selected".into());
-                                }
-                                if is_connecting_source {
-                                    class_tokens.push("connecting".into());
-                                }
-                                let class_attr = class_tokens.join(" ");
-                                let node_style =
-                                    format!("left: {}px; top: {}px;", node.position.x, node.position.y);
-
-                                rsx! {
-                                    div {
-                                        key: "{node.id}",
-                                        class: "{class_attr}",
-                                        style: "{node_style}",
-                                        onclick: {
-                                            let mut ui_signal = ui;
-                                            let mut nodes_signal = nodes;
-                                            let node_id = node.id.clone();
-                                            move |evt| {
-                                                evt.stop_propagation();
-                                                let mut state = ui_signal.write();
-                                                if let Some(source) = state.connecting.clone() {
-                                                    state.connecting = None;
-                                                    state.selection = vec![node_id.clone()];
-                                                    drop(state);
-                                                    nodes_signal.write().edit(|g| g.connect(&source, &node_id));
-                                                } else if state.moved {
-                                                    state.moved=false;
-                                                } else if state.multi || evt.modifiers().intersects(Modifiers::SHIFT|Modifiers::CONTROL|Modifiers::META) {
-                                                    if let Some(i)=state.selection.iter().position(|id|id==&node_id) {
-                                                        state.selection.remove(i);
-                                                    } else { state.selection.push(node_id.clone()); }
-                                                } else {
-                                                    state.selection = vec![node_id.clone()];
-                                                }
-                                            }
-                                        },
-                                        onpointerdown: {
-                                            let mut ui_signal = ui;
-                                            let node_id = node.id.clone();
-                                            move |evt: PointerEvent| {
-                                                evt.stop_propagation();
-                                                let cursor = pointer_position(&evt);
-                                                let button = pointer_button(&evt);
-                                                if button == Some(MouseButton::Primary) {
-                                                    let mut state = ui_signal.write();
-                                                    last_cursor.set(cursor);
-                                                    state.moved=false;
-                                                    state.dragging = Some(DragState {
-                                                        node_id: node_id.clone(),
-                                                        pointer_start: cursor,
-                                                        node_start: node.position, preview: node.position,
-                                                    });
-                                                } else if button == Some(MouseButton::Auxiliary) {
-                                                    let mut state = ui_signal.write();
-                                                    last_cursor.set(cursor);
-                                                    state.panning = Some(PanState {
-                                                        pointer_start: cursor,
-                                                        pan_start: state.pan,
-                                                    });
-                                                }
-                                            }
-                                        },
-                                        div { class: "node-header",
-                                            span { class: "node-kind {node.kind.class_name()}", "{node.kind.label()}" }
-                                            strong { "{node.title}" }
-                                        }
-                                        if let Some(speaker) = &node.speaker {
-                                            p { class: "node-speaker", "{speaker}" }
-                                        }
-                                        p { class: "node-preview", "{truncate_text(&node.text, 120)}" }
-                                        div { class: "node-actions",
-                                            button {
-                                                onclick: {
-                                                    let mut ui_signal = ui;
-                                                    let node_id = node.id.clone();
-                                                    move |evt| {
-                                                        evt.stop_propagation();
-                                                        let mut state = ui_signal.write();
-                                                        state.connecting = Some(ConnectionSource::Output {
-                                                            node_id: node_id.clone(),
-                                                        });
-                                                    }
-                                                },
-                                                disabled: disable_output_connect,
-                                                "Connect"
-                                            }
-                                            if node.kind == NodeKind::Choice {
-                                                button {
-                                                    onclick: {
-                                                        let node_id = node.id.clone();
-                                                        move |evt| {
-                                                            evt.stop_propagation();
-                                                            nodes.write().edit(|g| g.add_choice(&node_id));
-                                                        }
-                                                    },
-                                                    "Add Choice"
-                                                }
-                                            }
-                                        }
-                                        if node.kind == NodeKind::Choice {
-                                            div { class: "choice-list",
-                                                {
-                                                    node.choices.iter().enumerate().map(|(idx, choice)| {
-                                                        let choice = choice.clone();
-                                                        let node_id = node.id.clone();
-                                                        let mut ui_signal = ui;
-                                                        rsx! {
-                                                            div { class: "choice-row",
-                                                                span { "{idx + 1}. {choice.label}" }
-                                                                if let Some(target) = &choice.target {
-                                                                    span { class: "choice-target", "→ {resolve_title(&title_lookup, target)}" }
-                                                                } else {
-                                                                    span { class: "choice-target none", "No target" }
-                                                                }
-                                                                button {
-                                                                    onclick: move |evt| {
-                                                                        evt.stop_propagation();
-                                                                        let mut state = ui_signal.write();
-                                                                        state.connecting = Some(ConnectionSource::Choice {
-                                                                            node_id: node_id.clone(),
-                                                                            choice_id: choice.id.clone(),
-                                                                        });
-                                                                    },
-                                                                    "Connect"
-                                                                }
-                                                            }
-                                                        }
-                                                    })
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-                            })
                         }
                     }
                 }
-                div { class: "sidebar",
+                div {
+                    class: "sidebar",
                     // Keep canvas shortcuts from handling text edits in the inspector.
                     onkeydown: move |evt: KeyboardEvent| evt.stop_propagation(),
-                    div { class:"selection-tools",
-                        button {class:"toggle", aria_pressed:multi, onclick:move |_|ui.write().multi=!multi,
-                            if multi {"Selecting · {count}"} else {"Multi-select"}
+                    div { class: "selection-tools",
+                        button {
+                            class: "toggle",
+                            aria_pressed: multi,
+                            onclick: move |_| ui.write().multi = !multi,
+                            if multi {
+                                "Selecting · {count}"
+                            } else {
+                                "Multi-select"
+                            }
                         }
-                        if count>1 {
-                            button {onclick: move |_|duplicate_selection(nodes,ui),"Copy {count}"}
-                            button {class:"danger",onclick:move |_|delete_selection(nodes,ui),"Delete {count}"}
+                        if count > 1 {
+                            button { onclick: move |_| duplicate_selection(nodes, ui),
+                                "Copy {count}"
+                            }
+                            button {
+                                class: "danger",
+                                onclick: move |_| delete_selection(nodes, ui),
+                                "Delete {count}"
+                            }
                         }
                     }
-                    h2 { "Controls" }
+                    select {
+                        class: "jump",
+                        aria_label: "Jump to node",
+                        value: selected_id.clone().unwrap_or_default(),
+                        onchange: move |event| {
+                            let id = event.value();
+                            if id.is_empty() {
+                                ui.write().selection.clear();
+                            } else {
+                                if multi {
+                                    let mut state = ui.write();
+                                    if !state.selection.contains(&id) {
+                                        state.selection.push(id.clone());
+                                    }
+                                } else {
+                                    ui.write().selection = vec![id.clone()];
+                                }
+                                focus_on_node_by_id(&id, nodes, ui);
+                            }
+                            show_inspector();
+                        },
+                        option { value: "", "Jump to a node…" }
+                        for n in &snapshot_nodes {
+                            option { value: n.id.clone(), "{n.title}" }
+                        }
+                    }
+                    h2 { "Add a node" }
                     div { class: "toolbar",
-                        button { onclick: move |_| nodes.write().edit(|g| g.add(NodeKind::Start)), "Start" }
-                        button { onclick: move |_| nodes.write().edit(|g| g.add(NodeKind::Dialog)), "Dialog" }
-                        button { onclick: move |_| nodes.write().edit(|g| g.add(NodeKind::Choice)), "Choice" }
-                        button { onclick: move |_| nodes.write().edit(|g| g.add(NodeKind::End)), "End" }
+                        button { onclick: move |_| add_node(NodeKind::Start, nodes, ui),
+                            "Start"
+                        }
+                        button { onclick: move |_| add_node(NodeKind::Dialog, nodes, ui),
+                            "Dialog"
+                        }
+                        button { onclick: move |_| add_node(NodeKind::Choice, nodes, ui),
+                            "Choice"
+                        }
+                        button { onclick: move |_| add_node(NodeKind::End, nodes, ui),
+                            "End"
+                        }
                     }
                     div { class: "canvas-controls",
                         button {
-                            class: format!(
-                                "toggle {}",
-                                if snapshot_ui.snap_to_grid { "active" } else { "" }
-                            ),
+                            class: format!("toggle {}", if snapshot_ui.snap_to_grid { "active" } else { "" }),
                             onclick: {
                                 move |_| {
                                     let mut state = ui.write();
                                     state.snap_to_grid = !state.snap_to_grid;
                                 }
                             },
-                            if snapshot_ui.snap_to_grid { "Snap: On" } else { "Snap: Off" }
+                            if snapshot_ui.snap_to_grid {
+                                "Snap: On"
+                            } else {
+                                "Snap: Off"
+                            }
                         }
                         button {
                             class: "secondary",
@@ -642,24 +833,27 @@ fn App() -> Element {
                         if !search_results.is_empty() {
                             ul { class: "search-results",
                                 {
-                                    search_results.iter().map(|(id, title)| {
-                                        let node_id = id.clone();
-                                        let title_text = title.clone();
+                                    search_results
 
-                                        rsx! {
-                                            li {
-                                                key: "{node_id}",
-                                                onclick: move |_| {
-                                                    {
-                                                        let mut state = ui.write();
-                                                        state.selection = vec![node_id.clone()];
-                                                    }
-                                                    focus_on_node_by_id(&node_id, nodes, ui);
-                                                },
-                                                "{title_text}"
+                                        .iter()
+                                        .map(|(id, title)| {
+                                            let node_id = id.clone();
+                                            let title_text = title.clone();
+                                            rsx! {
+                                                li {
+                                                    key: "{node_id}",
+                                                    onclick: move |_| {
+                                                        {
+                                                            let mut state = ui.write();
+                                                            state.selection = vec![node_id.clone()];
+                                                        }
+                                                        show_inspector();
+                                                        focus_on_node_by_id(&node_id, nodes, ui);
+                                                    },
+                                                    "{title_text}"
+                                                }
                                             }
-                                        }
-                                    })
+                                        })
                                 }
                             }
                         } else if !search_query.trim().is_empty() {
@@ -668,10 +862,14 @@ fn App() -> Element {
                     }
                     VariablesPanel { nodes }
                     TweeImport { nodes, ui }
-                    { inspector_panel }
+                    {inspector_panel}
                     div { class: "export-section",
                         h3 { "Export JSON" }
-                        textarea { readonly: true, rows: 10, value: "{export_json}" }
+                        textarea {
+                            readonly: true,
+                            rows: 10,
+                            value: "{export_json}",
+                        }
                         h4 { "Load JSON" }
                         textarea {
                             rows: 6,
@@ -684,7 +882,9 @@ fn App() -> Element {
                                 move |_| {
                                     let data = import_buffer.read().clone();
                                     match Graph::parse(&data) {
-                                        Err(message) => import_error.set(format!("Could not load JSON · {message}")),
+                                        Err(message) => {
+                                            import_error.set(format!("Could not load JSON · {message}"))
+                                        }
                                         Ok(parsed) => {
                                             nodes.write().edit(|g| *g = parsed);
                                             import_error.set(String::new());
@@ -698,7 +898,9 @@ fn App() -> Element {
                             },
                             "Load"
                         }
-                        if !import_error.read().is_empty() { p { role: "alert", "{import_error}" } }
+                        if !import_error.read().is_empty() {
+                            p { role: "alert", "{import_error}" }
+                        }
                     }
                 }
             }
@@ -722,6 +924,65 @@ fn duplicate_selection(mut nodes: Signal<Draft>, mut ui: Signal<EditorUiState>) 
     ui.write().selection = copies;
 }
 
+fn narrow() -> bool {
+    web_sys::window()
+        .and_then(|w| w.inner_width().ok())
+        .and_then(|w| w.as_f64())
+        .is_some_and(|w| w <= 740.)
+}
+
+fn show_inspector() {
+    if narrow()
+        && let Some(panel) = element(".sidebar")
+    {
+        panel.set_scroll_top(0);
+    }
+}
+
+fn add_node(kind: NodeKind, mut nodes: Signal<Draft>, mut ui: Signal<EditorUiState>) {
+    nodes.write().edit(|g| g.add(kind));
+    if let Some(node) = nodes.read().nodes().last() {
+        ui.write().selection = vec![node.id.clone()];
+        focus_on_node(node, ui);
+        show_inspector();
+    }
+}
+
+fn element(selector: &str) -> Option<web_sys::Element> {
+    web_sys::window()?
+        .document()?
+        .query_selector(selector)
+        .ok()
+        .flatten()
+}
+
+fn viewport() -> Point {
+    element(".canvas")
+        .map(|e| Point {
+            x: e.client_width() as f32,
+            y: e.client_height() as f32,
+        })
+        .unwrap_or(Point {
+            x: VIEWPORT_WIDTH,
+            y: VIEWPORT_HEIGHT,
+        })
+}
+
+fn zoom_by(mut ui: Signal<EditorUiState>, scale: f32) {
+    let size = viewport();
+    let center = Point {
+        x: size.x / 2.,
+        y: size.y / 2.,
+    };
+    let mut state = ui.write();
+    let point = screen_to_world(center, state.pan, state.zoom);
+    state.zoom = (state.zoom * scale).clamp(0.1, 2.5);
+    state.pan = Point {
+        x: center.x - point.x * state.zoom,
+        y: center.y - point.y * state.zoom,
+    };
+}
+
 fn frame_all_nodes(nodes: Signal<Draft>, mut ui: Signal<EditorUiState>) {
     let draft = nodes.read();
     let list = draft.nodes();
@@ -741,27 +1002,32 @@ fn frame_all_nodes(nodes: Signal<Draft>, mut ui: Signal<EditorUiState>) {
     drop(draft);
     let width = (max_x - min_x).max(1.0);
     let height = (max_y - min_y).max(1.0);
-    let avail_w = (VIEWPORT_WIDTH - FRAME_MARGIN).max(240.0);
-    let avail_h = (VIEWPORT_HEIGHT - FRAME_MARGIN).max(240.0);
+    let size = viewport();
+    let avail_w = (size.x - 56.).max(100.);
+    let avail_h = (size.y - 92.).max(100.);
     let zoom_x = (avail_w / width).min(2.5);
     let zoom_y = (avail_h / height).min(2.5);
-    let new_zoom = zoom_x.min(zoom_y).clamp(0.3, 2.5);
+    let new_zoom = zoom_x.min(zoom_y).clamp(0.05, 1.25);
     let center_x = min_x + width / 2.0;
     let center_y = min_y + height / 2.0;
     let mut state = ui.write();
     state.zoom = new_zoom;
     state.pan = Point {
-        x: VIEWPORT_WIDTH * 0.5 - center_x * new_zoom,
-        y: VIEWPORT_HEIGHT * 0.5 - center_y * new_zoom,
+        x: size.x * 0.5 - center_x * new_zoom,
+        y: (size.y - 44.) * 0.5 - center_y * new_zoom,
     };
 }
 
 fn focus_on_node(node: &DialogNode, mut ui: Signal<EditorUiState>) {
     let mut state = ui.write();
+    let size = viewport();
+    if narrow() {
+        state.zoom = 1.;
+    }
     let zoom = state.zoom;
     let target = Point {
-        x: VIEWPORT_WIDTH * 0.35,
-        y: VIEWPORT_HEIGHT * 0.3,
+        x: (size.x - NODE_WIDTH * zoom) * 0.5,
+        y: ((size.y - NODE_HEIGHT * zoom) * 0.3).max(15.),
     };
     state.pan = Point {
         x: target.x - node.position.x * zoom,
@@ -946,7 +1212,7 @@ fn use_history_keys(nodes: Signal<Draft>, ui: Signal<EditorUiState>, playing: Si
                         .and_then(|t| t.dyn_into::<web_sys::Element>().ok())
                         .is_some_and(|e| {
                             e.matches(
-                                "input[type=search], .export-section textarea:not([readonly])",
+                                "input[type=search], .variables input, .twee textarea, .export-section textarea:not([readonly])",
                             )
                             .unwrap_or(false)
                         })
@@ -976,173 +1242,4 @@ fn use_history_keys(nodes: Signal<Draft>, ui: Signal<EditorUiState>, playing: Si
             );
         }
     });
-}
-
-#[component]
-fn Player(nodes: Vec<DialogNode>, on_exit: EventHandler<()>) -> Element {
-    let story = play::Story::new(&nodes);
-    let start = story.start;
-    let mut current = use_signal(|| start);
-    let mut values = use_signal(|| story.initial.clone());
-    let initial = story.initial.clone();
-    let live = values.read().clone();
-    rsx! {
-        div { class: "player",
-            header { class: "app-header",
-                h1 { "Play dialogue" }
-                div { class: "header-actions",
-                    button { class: "secondary", disabled: start.is_none(), onclick: move |_| { values.set(initial.clone()); current.set(start); }, "Restart" }
-                    button { onclick: move |_| on_exit.call(()), "Back to editor" }
-                }
-            }
-            main {
-                if !live.is_empty() {
-                    div { class: "live-values", for (name,value) in &live { span { "{name} = {value}" } } }
-                }
-                if let Some(i) = *current.read() {
-                    article {
-                        div { class: "node-header",
-                            span { class: "node-kind {nodes[i].kind.class_name()}", "{nodes[i].kind.label()}" }
-                            strong { "{nodes[i].title}" }
-                        }
-                        if let Some(speaker) = &nodes[i].speaker { h2 { "{speaker}" } }
-                        p { "{nodes[i].text}" }
-                        if nodes[i].kind == NodeKind::End {
-                            strong { class: "finish", "End of dialogue" }
-                        } else if story.routes[i].iter().all(|r| r.target.is_none() || !r.rules.visible(&live)) {
-                            strong { class: "warning", "Dead end · no valid next step" }
-                        }
-                        for route in story.routes[i].iter().filter(|r| r.rules.visible(&live)) {
-                            if let Some(target) = route.target {
-                                button { onclick: {
-                                    let rules = route.rules.clone();
-                                    move |_| {rules.apply(&mut values.write()); current.set(Some(target));}
-                                }, "{route.label}" }
-                            } else {
-                                button { disabled: true, "{route.label} · missing target" }
-                            }
-                        }
-                    }
-                }
-                section { class: "checks",
-                    if story.warnings.is_empty() {
-                        span { class: "finish", "All nodes reachable · no dead ends" }
-                    } else {
-                        h3 { "Dialogue checks ({story.warnings.len()})" }
-                        for issue in &story.warnings { p { class: "warning", "{issue}" } }
-                    }
-                }
-            }
-        }
-    }
-}
-
-#[component]
-fn VariablesPanel(mut nodes: Signal<Draft>) -> Element {
-    let mut name = use_signal(String::new);
-    let mut input = use_signal(|| "0".to_string());
-    let mut error = use_signal(String::new);
-    let graph = nodes.read();
-    let Some(first) = graph.nodes().first() else {
-        return rsx! {};
-    };
-    let vars = &first.variables;
-    rsx! {
-        details { class: "variables",
-            summary { "Variables ({vars.len()})" }
-            p { "Set a starting number, true or false. Tap a value to edit it." }
-            for (key,value) in vars {
-                div { class: "var-row",
-                    button { class: "secondary", onclick: {
-                        let key = key.clone();
-                        let value = value.to_string();
-                        move |_| {name.set(key.clone());input.set(value.clone());}
-                    }, "{key} = {value}" }
-                    button { class: "ghost", onclick: {
-                        let key = key.clone();
-                        move |_| nodes.write().edit(|g| {g.0[0].variables.remove(&key);})
-                    }, "Remove" }
-                }
-            }
-            div { class: "var-row",
-                input {placeholder:"Name", aria_label:"Variable name",value:"{name}",oninput:move |e|name.set(e.value())}
-                input {placeholder:"Initial value",aria_label:"Initial value",value:"{input}",oninput:move |e|input.set(e.value())}
-            }
-            button { onclick:move |_| {
-                let key = name.read().trim().to_owned();
-                match rules::variable(&key,&input.read()) {
-                    Err(e)=>error.set(e),
-                    Ok(value)=>{
-                        nodes.write().edit(|g| {g.0[0].variables.insert(key,value);});
-                        error.set(String::new());
-                        name.set(String::new());
-                    }
-                }
-            }, "Set variable" }
-            if !error.read().is_empty() { small {class:"warning","{error}"} }
-        }
-    }
-}
-
-#[component]
-fn RuleFields(mut nodes: Signal<Draft>, node_id: String, choice: ChoiceOption) -> Element {
-    let id = node_id.clone();
-    let choice_id = choice.id.clone();
-    let validation = rules::Rules::compile(
-        &choice.condition,
-        &choice.effect,
-        &nodes.read().nodes()[0].variables,
-    );
-    rsx! {
-        label { "Show if" }
-        input { aria_label:"Show if", placeholder:"coins >= 2", value:"{choice.condition}", oninput:move |e| {
-            nodes.write().edit(|g|g.update(&node_id,|n|if let Some(c)=n.choices.iter_mut().find(|c| c.id==choice_id){c.condition=e.value();}));
-        }}
-        label { "On choice" }
-        input { aria_label:"On choice",placeholder:"coins -= 2, key = true",value:"{choice.effect}",oninput:move |e| {
-            nodes.write().edit(|g|g.update(&id,|n|if let Some(c)=n.choices.iter_mut().find(|c| c.id==choice.id){c.effect=e.value();}));
-        }}
-        if let Err(error)=validation { small {class:"warning","{error}"} }
-    }
-}
-
-#[component]
-fn TweeImport(mut nodes: Signal<Draft>, mut ui: Signal<EditorUiState>) -> Element {
-    let mut source = use_signal(String::new);
-    let mut preview = use_signal(|| None::<twee::Preview>);
-    let mut error = use_signal(String::new);
-    let report = preview.read();
-    rsx! {
-        details {class:"variables twee",
-            summary {"Import Twee"}
-            p {"Open a .twee file or paste passages. Put links like [[Go->Harbor]] on their own lines."}
-            input {r#type:"file",accept:".twee,.tw,.txt", onchange:move |event| async move {
-                if let Some(file)=event.files().first() {
-                    preview.set(None);
-                    error.set(String::new());
-                    match file.read_string().await {
-                        Ok(text)=>source.set(text),
-                        Err(_)=>error.set("Could not read the file.".into()),
-                    }
-                }
-            }}
-            textarea {rows:6,placeholder:":: Start",value:"{source}",oninput:move |e|{source.set(e.value());preview.set(None);error.set(String::new());}}
-            button {onclick:move |_|preview.set(Some(twee::parse(&source.read()))),"Preview import"}
-            if !error.read().is_empty() { p {class:"warning","{error}"} }
-            if let Some(p)=report.as_ref() {
-                h4 {"{p.graph.0.len().saturating_sub(1)} passages · Import report"}
-                if p.notes.is_empty() {p {"Nothing skipped."}}
-                ul {for note in &p.notes {li {"{note}"}}}
-                if !p.graph.0.is_empty() {
-                    button {onclick:move |_|{
-                        let graph=preview.read().as_ref().unwrap().graph.clone();
-                        nodes.write().edit(|g|*g=graph);
-                        ui.set(EditorUiState::default());
-                        frame_all_nodes(nodes,ui);
-                        preview.set(None);
-                    },"Replace draft with Twee"}
-                }
-            }
-        }
-    }
 }

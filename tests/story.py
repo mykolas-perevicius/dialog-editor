@@ -1,6 +1,7 @@
 """End-to-end writer workflow. See README for EDITOR_URL and SCREENSHOTS."""
 import json
 import os
+import re
 from pathlib import Path
 from shutil import which
 from tempfile import TemporaryDirectory
@@ -21,20 +22,30 @@ def shot(page, name):
 
 
 def rules_and_export(page, browser):
-    page.locator(".variables summary").click()
+    page.locator(".variables:not(.twee) summary").click()
     for key, value in [("coins", "3"), ("hasMap", "false")]:
         page.get_by_label("Variable name").fill(key)
         page.get_by_label("Initial value").fill(value)
         button(page, "Set variable").click()
     button(page, "Frame All").click()
     page.locator(".node-header").nth(2).click()
+    page.locator(".inspector input").first.fill("A map of the woods")
+    page.locator(".inspector input").nth(1).fill("Elder Mira")
     rows = page.locator(".inspector-choice-row")
     rows.nth(0).locator("input").first.fill("Buy a map · 2 coins")
     rows.nth(0).get_by_label("Show if").fill("coins >= 2, hasMap == false")
     rows.nth(0).get_by_label("On choice").fill("coins -= 2, hasMap = true")
     rows.nth(1).get_by_label("Show if").fill("hasMap == true")
     page.locator(".inspector textarea").fill("The forest paths shift after sunset. Will you take a map?")
+    rows.nth(2).locator("input").first.fill("I’ll follow the river instead.")
+    page.locator(".node-header").nth(3).click()
+    page.locator(".inspector textarea").fill("Keep the map dry. The ink runs in the rain.")
     page.reload()
+    button(page, "Frame All").click()
+    page.locator(".node-header").nth(2).click()
+    page.locator(".inspector-choice-editor").evaluate("el => el.scrollIntoView({block:'start'})")
+    page.mouse.move(0, 0)
+    shot(page,"writer")
     button(page, "Play").click()
     for _ in range(2):
         button(page, "Continue").click()
@@ -71,6 +82,109 @@ def rules_and_export(page, browser):
         offline.close()
 
 
+def graph(page):
+    return json.loads(page.locator(".export-section textarea").first.input_value())
+
+
+def group_and_twee(page):
+    button(page, "Frame All").click()
+    cards = page.locator(".node-header")
+    cards.nth(1).click()
+    cards.nth(2).click(modifiers=["Shift"])
+    expect(page.locator(".node-card.selected")).to_have_count(2)
+    before = graph(page)
+    box = cards.nth(1).bounding_box()
+    x, y = box["x"] + 25, box["y"] + 10
+    page.mouse.move(x, y)
+    page.mouse.down()
+    page.mouse.move(x + 20, y + 120, steps=10)
+    page.mouse.up()
+    after = graph(page)
+    assert [i for i, pair in enumerate(zip(before, after)) if pair[0] != pair[1]] == [1, 2]
+    button(page, "Undo").click()
+    assert graph(page) == before
+    button(page, "Copy 2").click()
+    copies = graph(page)
+    assert copies[-2]["outputs"] == [copies[-1]["id"]]
+    button(page, "Delete 2").click()
+    assert graph(page) == before
+    button(page, "Undo").click()
+    assert graph(page) == copies
+    button(page, "Undo").click()
+    assert graph(page) == before
+    page.locator(".twee summary").click()
+    page.locator(".twee input").set_input_files({
+        "name": "harbor.twee", "mimeType": "text/plain",
+        "buffer": b":: Start [dock]\nA ferry arrives.\n[[Board->Bay]]\n<<set $x>>\n:: Bay\nHome."
+    })
+    expect(page.locator(".twee textarea")).to_have_value(re.compile("ferry"))
+    button(page, "Preview import").click()
+    expect(page.locator(".twee")).to_contain_text("Line 4")
+    assert graph(page) == before
+    button(page, "Replace draft with Twee").click()
+    assert len(graph(page)) == 3
+    button(page, "Play").click()
+    button(page, "Continue").click()
+    button(page, "Board").click()
+    expect(page.locator("article")).to_contain_text("Home.")
+    button(page, "Back to editor").click()
+    button(page, "Undo").click()
+    assert graph(page) == before
+
+
+def swipe(page, x, y, dx, dy):
+    cdp = page.context.new_cdp_session(page)
+    for i in range(12):
+        cdp.send("Input.dispatchTouchEvent", {
+            "type": "touchStart" if i == 0 else "touchMove",
+            "touchPoints": [{"x": x + dx*i/11, "y": y + dy*i/11}],
+        })
+    cdp.send("Input.dispatchTouchEvent", {"type": "touchEnd", "touchPoints": []})
+    cdp.detach()
+    # Allow Chromium to finish its touch fling before a separate tap.
+    page.wait_for_timeout(400)
+
+
+def phone_edit(browser):
+    page = browser.new_page(**PHONE)
+    page.set_default_timeout(5000)
+    page.goto(URL)
+    cards = page.locator(".node-header")
+    cards.first.tap()
+    page.locator(".inspector textarea").fill("The last ferry is leaving.")
+    expect(page.locator(".node-preview").first).to_have_text("The last ferry is leaving.")
+    assert page.evaluate("document.documentElement.scrollWidth") == 402
+    page.locator(".jump").select_option(label="Greeting")
+    expect(page.locator(".inspector input").first).to_have_value("Greeting")
+    shot(page, "touch")
+    button(page, "Fit story").tap()
+    button(page, "Multi-select").tap()
+    cards.nth(2).tap()
+    expect(page.locator(".node-card.selected")).to_have_count(2)
+    box = cards.nth(1).bounding_box()
+    before = graph(page)
+    swipe(page, box["x"]+15, box["y"]+3, 15, 60)
+    page.wait_for_function("document.querySelectorAll('.node-card.selected').length === 2")
+    after = graph(page)
+    assert after[1] != before[1] and after[2] != before[2]
+    button(page, "Undo").tap()
+    assert graph(page) == before
+    button(page, "Copy 2").tap()
+    button(page, "Delete 2").tap()
+    assert graph(page) == before
+    button(page, "Zoom in").tap()
+    button(page, "Selecting · 0").tap()
+    page.locator(".jump").select_option(label="How to respond")
+    choice = page.get_by_label("Destination").first
+    choice.select_option(label="Farewell")
+    assert graph(page)[2]["choices"][0]["target"] == before[-1]["id"]
+    button(page,"Undo").tap()
+    assert graph(page)==before
+    page.reload()
+    expect(page.locator(".node-preview").first).to_have_text("The last ferry is leaving.")
+    page.close()
+
+
 with sync_playwright() as pw:
     browser = pw.chromium.launch(executable_path=which("chromium"), headless=True)
     page = browser.new_page(viewport={"width": 1600, "height": 960})
@@ -79,5 +193,7 @@ with sync_playwright() as pw:
     page.on("pageerror", lambda e: errors.append(str(e)))
     page.goto(URL)
     rules_and_export(page, browser)
+    group_and_twee(page)
+    phone_edit(browser)
     assert not errors, errors
     browser.close()

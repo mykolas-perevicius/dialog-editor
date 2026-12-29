@@ -59,7 +59,7 @@ impl Story {
                             target: compiled
                                 .as_ref()
                                 .ok()
-                                .and_then(|_| c.target.as_deref())
+                                .and(c.target.as_deref())
                                 .and_then(|id| ids.get(id).copied()),
                             rules: compiled.unwrap_or_default(),
                             label: if c.label.trim().is_empty() {

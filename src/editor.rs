@@ -100,6 +100,14 @@ impl Graph {
         self.update(id, |n| n.choices.retain(|c| c.id != option));
     }
 
+    pub fn target(&mut self, id: &str, option: &str, destination: String) {
+        self.update(id, |n| {
+            if let Some(c) = n.choices.iter_mut().find(|c| c.id == option) {
+                c.target = (!destination.is_empty()).then_some(destination);
+            }
+        });
+    }
+
     pub fn label(&mut self, id: &str, option: &str, text: String) {
         self.update(id, |n| {
             if let Some(c) = n.choices.iter_mut().find(|c| c.id == option) {
@@ -309,6 +317,30 @@ mod tests {
         }
         assert_eq!(h.past.len(), LIMIT);
         assert!(h.past.iter().all(|snap| Rc::ptr_eq(&snap[1], &h.saved[1])));
+    }
+
+    #[test]
+    fn optional_fields_preserve_old_arrays_and_survive_copy_and_delete() {
+        let legacy = sample_dialog();
+        let old = serde_json::to_string(&legacy).unwrap();
+        for field in ["variables", "condition", "effect"] {
+            assert!(!old.contains(field));
+        }
+        let mut graph = Graph::parse(&old).unwrap();
+        assert_eq!(graph.0, legacy);
+        let id = graph.0[0].id.clone();
+        graph.0[0]
+            .variables
+            .insert("key".into(), crate::rules::Value::Flag(true));
+        graph.0[2].choices[0].condition = "key == true".into();
+        graph.duplicate(std::slice::from_ref(&id));
+        assert!(graph.0.last().unwrap().variables.is_empty());
+        graph.delete(&[id]);
+        assert!(graph.0[0].variables.contains_key("key"));
+        assert_eq!(
+            Graph::parse(&serde_json::to_string(&graph.0).unwrap()).unwrap(),
+            graph
+        );
     }
 
     fn round_trip(h: &mut History, change: impl FnOnce(&mut Graph)) {

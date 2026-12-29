@@ -17,9 +17,24 @@ The header shows the save status. Each graph edit immediately saves one draft in
 
 **Undo** and **Redo** cover the last 100 edits in this tab, including individual text inputs, completed drags, connections, imports and resets. Reloading clears history. A new edit clears redo. Search, selection, pan, zoom and Play leave the graph alone.
 
-If storage is full or unavailable, keep the tab open and copy **Export JSON**. If another tab has written a different draft, the next save pauses to avoid overwriting it. An unreadable draft is preserved until you confirm **Start fresh**.
+If storage is full or unavailable, keep the tab open and copy **Export JSON**. If two tabs diverge, the shared save pauses. A recovery copy in session storage keeps each tab’s edits across reloads. **Keep this tab** replaces the shared draft after confirmation. **Load browser draft** brings in the shared version. Resolve the conflict or copy JSON before closing the tab. This does not merge concurrent edits. An unreadable draft is preserved until you confirm **Start fresh**.
 
 **Play** begins at the first Start in JSON order. Continue through dialogue, choose a response, or pick a destination when there are several outputs. End finishes the run. The checks list missing targets, nodes unreachable from Start, and paths with no way to End. Use **Restart** to try another branch or **Back to editor** to resume writing.
+
+## Give a choice a consequence
+
+1. Open **Variables** and set `coins` to `3` and `hasMap` to `false`. A graph needs at least one node to hold variables.
+2. Select a Choice and label an option “Buy a map”. Pick its **Destination**. In **Show if**, enter `coins >= 2, hasMap == false`. In **On choice**, enter `coins -= 2, hasMap = true`.
+3. On another option, enter `hasMap == true` under **Show if**. In **Play**, buying the map leaves one coin and unlocks the other option the next time you reach this choice. **Restart** resets live values.
+
+Names are case-sensitive. Use letters, digits and underscores, starting with a letter or underscore. Values are finite numbers or lowercase `true` and `false`. Compare with `==` and `!=`, plus `<`, `<=`, `>` and `>=` for numbers. Set values with `=`, or change numbers with `+=` and `-=`. Commas combine required conditions or order effects. Blank fields are optional. Invalid rules disable that option until corrected. The graph checks follow links without simulating all possible values. Play also flags a dead end if every route is hidden.
+
+## Share, import and rearrange
+
+- **Export playable story** downloads `story.html`. Send this one file to a reader. Open it in a browser with JavaScript enabled, even offline. Some phone file previewers disable scripts. The file contains all passages and rules, including hidden alternatives. Keep an editable JSON backup.
+- **Import Twee** accepts a file or pasted passages. Review skipped lines before replacing the graph. See the [supported subset and example](docs/twee.md).
+- Shift-click cards or turn on **Multi-select** and tap each card. Drag the group, copy it, or delete it in one undo step. Copies link to each other and retain outside destinations.
+- On a phone, drag empty canvas to pan and use the minus, percentage and plus buttons to zoom out, fit the story and zoom in. Jump to a node by name to focus it. Change choice destinations from the inspector.
 
 ## Controls Cheat Sheet
 
@@ -27,8 +42,8 @@ If storage is full or unavailable, keep the tab open and copy **Export JSON**. I
 | --- | --- |
 | Undo / redo | Ctrl+Z / Ctrl+Shift+Z (also Command on Mac) |
 | Drag node | Left-drag a node card |
-| Pan canvas | Middle-click drag (or hold mouse wheel) |
-| Zoom | Scroll wheel |
+| Pan canvas | Drag empty canvas or use the middle button |
+| Zoom | Scroll wheel or zoom controls |
 | Snap to grid | Toggle in the sidebar |
 | Frame all nodes | `Frame All` button in the sidebar |
 | Start connection | Click `Connect` on a node/choice and then click a target node |
@@ -63,9 +78,11 @@ Dioxus injects the loader into the root `index.html` template. Serve the generat
 
 | Path | Description |
 | --- | --- |
-| `src/main.rs`, `src/style.css` | Editor and player UI. |
+| `src/main.rs`, `src/panels.rs`, `src/style.css` | Editor and player UI. |
 | `src/model.rs`, `src/editor.rs` | JSON types, sample graph, editing and history. |
 | `src/draft.rs`, `src/play.rs` | Browser persistence and dialogue traversal. |
+| `src/rules.rs`, `src/twee.rs` | Choice conditions, effects and Twee import. |
+| `src/export.rs`, `src/story.html` | Offline story generation and playback. |
 | `index.html` | Page template for Dioxus. |
 | `Dioxus.toml` | DX launch/build configuration. |
 | `logs/latest-build.log` | Capture of the most recent `dx build --platform web` run for diagnostics. |
@@ -91,7 +108,7 @@ The exported JSON mirrors this structure, making it trivial to bridge into Unity
 
 ## Tests
 
-Run `cargo test --locked` for graph and playback tests. With Python Playwright and Chromium installed, run `EDITOR_URL=http://127.0.0.1:8080 python tests/browser.py` against the served build. Replace the URL with the one printed by your server. The test uses an isolated browser context. Set `SCREENSHOTS` to an existing directory to capture the editor, choices and warnings.
+Run `cargo test --locked` for graph and playback tests. With Python Playwright and Chromium installed, run `EDITOR_URL=http://127.0.0.1:8080 python tests/browser.py` against the served build. Replace the URL with the one printed by your server. The test uses an isolated browser context. Run `tests/story.py` and `tests/evening.py` the same way with the same `EDITOR_URL`. These cover the offline download, touch, import, group edits, 3,000 inspector edits, memory samples and tab recovery. Use a release build for the memory check. Set `SCREENSHOTS` to an existing directory for browser captures.
 
 ## Development Workflow
 
@@ -116,7 +133,6 @@ A fresh `dx build --platform web` transcript is stored under `logs/latest-build.
 
 ## Roadmap & Ideas
 
-- Variable/condition nodes with preview of entry/exit predicates.
 - Inline markdown preview (character emotions, emphasis, etc.).
 - Mini-map and snap-to-grid controls for large stories.
 - Import/export adapters for Yarn Spinner, Ink, and other popular narrative formats.

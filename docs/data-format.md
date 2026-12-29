@@ -53,3 +53,9 @@ The editor reads/writes a straightforward JSON array of `DialogNode` objects. Ea
 - Use the read-only **Export JSON** textarea to copy the current graph.
 - The JSON is already “pretty printed” for diff-friendly commits and handcrafted edits.
 - For RON or custom formats, deserialize using the same struct definition in `src/model.rs` and transform as needed.
+
+## Optional choice rules
+
+The top level remains an array. The first node can carry a `variables` object with initial numeric and boolean values, such as `{"coins":3,"hasMap":false}`. If the first node is deleted, the next node inherits the declarations. Deleting every node also removes declarations. A copy never duplicates them.
+
+Each choice may include a `condition` string and an `effect` string. Empty rule fields and empty variable maps are omitted. Old files need no changes. Live Play values, history and selection stay outside the array. See [Give a choice a consequence](../README.md#give-a-choice-a-consequence) for syntax.
