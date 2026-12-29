@@ -1,13 +1,19 @@
-use crate::model::*;
+use crate::{
+    model::*,
+    rules::{Rules, Variables},
+};
 use std::collections::{HashMap, HashSet};
 
-#[derive(Debug)]
+#[derive(Debug, serde::Serialize)]
 pub struct Route {
+    pub rules: Rules,
     pub label: String,
     pub target: Option<usize>,
 }
 
+#[derive(serde::Serialize)]
 pub struct Story {
+    pub initial: Variables,
     pub start: Option<usize>,
     pub routes: Vec<Vec<Route>>,
     pub warnings: Vec<String>,
@@ -32,6 +38,10 @@ impl Story {
         if starts.next().is_some() {
             warnings.push("Multiple Start nodes. Playing from the first.".into());
         }
+        let initial = nodes
+            .first()
+            .map(|n| n.variables.clone())
+            .unwrap_or_default();
         let routes: Vec<Vec<Route>> = nodes
             .iter()
             .map(|n| match n.kind {
@@ -40,13 +50,24 @@ impl Story {
                     .choices
                     .iter()
                     .enumerate()
-                    .map(|(i, c)| Route {
-                        label: if c.label.trim().is_empty() {
-                            format!("Option {}", i + 1)
-                        } else {
-                            c.label.clone()
-                        },
-                        target: c.target.as_deref().and_then(|id| ids.get(id).copied()),
+                    .map(|(i, c)| {
+                        let compiled = Rules::compile(&c.condition, &c.effect, &initial);
+                        if let Err(error) = &compiled {
+                            warnings.push(format!("{} · option {} · {error}", n.title, i + 1));
+                        }
+                        Route {
+                            target: compiled
+                                .as_ref()
+                                .ok()
+                                .and_then(|_| c.target.as_deref())
+                                .and_then(|id| ids.get(id).copied()),
+                            rules: compiled.unwrap_or_default(),
+                            label: if c.label.trim().is_empty() {
+                                format!("Option {}", i + 1)
+                            } else {
+                                c.label.clone()
+                            },
+                        }
                     })
                     .collect(),
                 _ => n
@@ -61,7 +82,11 @@ impl Story {
                                 .map(|i| nodes[i].title.clone())
                                 .unwrap_or_else(|| "Missing target".into())
                         };
-                        Route { label, target }
+                        Route {
+                            label,
+                            target,
+                            rules: Rules::default(),
+                        }
                     })
                     .collect(),
             })
@@ -98,6 +123,7 @@ impl Story {
             }
         }
         Self {
+            initial,
             start,
             routes,
             warnings,

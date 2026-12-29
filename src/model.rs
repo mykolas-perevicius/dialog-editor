@@ -11,6 +11,8 @@ pub struct DialogNode {
     pub text: String,
     #[serde(default)]
     pub outputs: Vec<String>,
+    #[serde(default, skip_serializing_if = "crate::rules::Variables::is_empty")]
+    pub variables: crate::rules::Variables,
     #[serde(default)]
     pub choices: Vec<ChoiceOption>,
 }
@@ -25,6 +27,7 @@ impl DialogNode {
             speaker: None,
             text: String::new(),
             outputs: Vec::new(),
+            variables: Default::default(),
             choices: if kind == NodeKind::Choice {
                 vec![ChoiceOption::new("Option A"), ChoiceOption::new("Option B")]
             } else {
@@ -48,6 +51,7 @@ impl DialogNode {
             speaker,
             text,
             outputs: Vec::new(),
+            variables: Default::default(),
             choices: if kind == NodeKind::Choice {
                 vec![ChoiceOption::new("Option A")]
             } else {
@@ -61,6 +65,10 @@ impl DialogNode {
 pub struct ChoiceOption {
     pub id: String,
     pub label: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub condition: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub effect: String,
     #[serde(default)]
     pub target: Option<String>,
 }
@@ -70,6 +78,8 @@ impl ChoiceOption {
         Self {
             id: Uuid::new_v4().to_string(),
             label: label.into(),
+            condition: String::new(),
+            effect: String::new(),
             target: None,
         }
     }
@@ -165,16 +175,22 @@ pub fn sample_dialog() -> Vec<DialogNode> {
         ChoiceOption {
             id: Uuid::new_v4().to_string(),
             label: "I come in peace.".into(),
+            condition: String::new(),
+            effect: String::new(),
             target: None,
         },
         ChoiceOption {
             id: Uuid::new_v4().to_string(),
             label: "Tell me about the whispers.".into(),
+            condition: String::new(),
+            effect: String::new(),
             target: None,
         },
         ChoiceOption {
             id: Uuid::new_v4().to_string(),
             label: "I only seek supplies.".into(),
+            condition: String::new(),
+            effect: String::new(),
             target: None,
         },
     ];

@@ -8,6 +8,7 @@ mod draft;
 mod editor;
 mod model;
 mod play;
+mod rules;
 use draft::Draft;
 use editor::{DragState, GRID_SIZE, Graph};
 use model::*;
@@ -135,6 +136,7 @@ fn App() -> Element {
                                                 nodes.write().edit(|g| g.label(&input_node_id, &input_choice_id, value));
                                             },
                                         }
+                                        RuleFields { nodes, node_id: node_id.clone(), choice: choice.clone() }
                                         if let Some(target) = &choice.target {
                                             small { "Target: {resolve_title(&title_lookup, target)}" }
                                         } else {
@@ -628,6 +630,7 @@ fn App() -> Element {
                             p { class: "search-empty", "No matches." }
                         }
                     }
+                    VariablesPanel { nodes }
                     { inspector_panel }
                     div { class: "export-section",
                         h3 { "Export JSON" }
@@ -950,16 +953,22 @@ fn Player(nodes: Vec<DialogNode>, on_exit: EventHandler<()>) -> Element {
     let story = play::Story::new(&nodes);
     let start = story.start;
     let mut current = use_signal(|| start);
+    let mut values = use_signal(|| story.initial.clone());
+    let initial = story.initial.clone();
+    let live = values.read().clone();
     rsx! {
         div { class: "player",
             header { class: "app-header",
                 h1 { "Play dialogue" }
                 div { class: "header-actions",
-                    button { class: "secondary", disabled: start.is_none(), onclick: move |_| current.set(start), "Restart" }
+                    button { class: "secondary", disabled: start.is_none(), onclick: move |_| { values.set(initial.clone()); current.set(start); }, "Restart" }
                     button { onclick: move |_| on_exit.call(()), "Back to editor" }
                 }
             }
             main {
+                if !live.is_empty() {
+                    div { class: "live-values", for (name,value) in &live { span { "{name} = {value}" } } }
+                }
                 if let Some(i) = *current.read() {
                     article {
                         div { class: "node-header",
@@ -970,12 +979,15 @@ fn Player(nodes: Vec<DialogNode>, on_exit: EventHandler<()>) -> Element {
                         p { "{nodes[i].text}" }
                         if nodes[i].kind == NodeKind::End {
                             strong { class: "finish", "End of dialogue" }
-                        } else if story.routes[i].iter().all(|r| r.target.is_none()) {
+                        } else if story.routes[i].iter().all(|r| r.target.is_none() || !r.rules.visible(&live)) {
                             strong { class: "warning", "Dead end · no valid next step" }
                         }
-                        for route in &story.routes[i] {
+                        for route in story.routes[i].iter().filter(|r| r.rules.visible(&live)) {
                             if let Some(target) = route.target {
-                                button { onclick: move |_| current.set(Some(target)), "{route.label}" }
+                                button { onclick: {
+                                    let rules = route.rules.clone();
+                                    move |_| {rules.apply(&mut values.write()); current.set(Some(target));}
+                                }, "{route.label}" }
                             } else {
                                 button { disabled: true, "{route.label} · missing target" }
                             }
@@ -992,5 +1004,74 @@ fn Player(nodes: Vec<DialogNode>, on_exit: EventHandler<()>) -> Element {
                 }
             }
         }
+    }
+}
+
+#[component]
+fn VariablesPanel(mut nodes: Signal<Draft>) -> Element {
+    let mut name = use_signal(String::new);
+    let mut input = use_signal(|| "0".to_string());
+    let mut error = use_signal(String::new);
+    let graph = nodes.read();
+    let Some(first) = graph.nodes().first() else {
+        return rsx! {};
+    };
+    let vars = &first.variables;
+    rsx! {
+        details { class: "variables",
+            summary { "Variables ({vars.len()})" }
+            p { "Set a starting number, true or false. Tap a value to edit it." }
+            for (key,value) in vars {
+                div { class: "var-row",
+                    button { class: "secondary", onclick: {
+                        let key = key.clone();
+                        let value = value.to_string();
+                        move |_| {name.set(key.clone());input.set(value.clone());}
+                    }, "{key} = {value}" }
+                    button { class: "ghost", onclick: {
+                        let key = key.clone();
+                        move |_| nodes.write().edit(|g| {g.0[0].variables.remove(&key);})
+                    }, "Remove" }
+                }
+            }
+            div { class: "var-row",
+                input {placeholder:"Name", aria_label:"Variable name",value:"{name}",oninput:move |e|name.set(e.value())}
+                input {placeholder:"Initial value",aria_label:"Initial value",value:"{input}",oninput:move |e|input.set(e.value())}
+            }
+            button { onclick:move |_| {
+                let key = name.read().trim().to_owned();
+                match rules::variable(&key,&input.read()) {
+                    Err(e)=>error.set(e),
+                    Ok(value)=>{
+                        nodes.write().edit(|g| {g.0[0].variables.insert(key,value);});
+                        error.set(String::new());
+                        name.set(String::new());
+                    }
+                }
+            }, "Set variable" }
+            if !error.read().is_empty() { small {class:"warning","{error}"} }
+        }
+    }
+}
+
+#[component]
+fn RuleFields(mut nodes: Signal<Draft>, node_id: String, choice: ChoiceOption) -> Element {
+    let id = node_id.clone();
+    let choice_id = choice.id.clone();
+    let validation = rules::Rules::compile(
+        &choice.condition,
+        &choice.effect,
+        &nodes.read().nodes()[0].variables,
+    );
+    rsx! {
+        label { "Show if" }
+        input { aria_label:"Show if", placeholder:"coins >= 2", value:"{choice.condition}", oninput:move |e| {
+            nodes.write().edit(|g|g.update(&node_id,|n|if let Some(c)=n.choices.iter_mut().find(|c| c.id==choice_id){c.condition=e.value();}));
+        }}
+        label { "On choice" }
+        input { aria_label:"On choice",placeholder:"coins -= 2, key = true",value:"{choice.effect}",oninput:move |e| {
+            nodes.write().edit(|g|g.update(&id,|n|if let Some(c)=n.choices.iter_mut().find(|c| c.id==choice.id){c.effect=e.value();}));
+        }}
+        if let Err(error)=validation { small {class:"warning","{error}"} }
     }
 }

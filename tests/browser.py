@@ -69,7 +69,7 @@ def check_connections(page):
     initial = export.input_value()
     page.locator(".node-header").nth(2).click()
     page.locator(".inspector button.ghost").click()
-    page.locator(".inspector-choice-row input").last.fill("Leave the village.")
+    page.locator(".inspector-choice-row input:first-of-type").last.fill("Leave the village.")
     page.locator(".choice-row button").last.click()
     page.locator(".node-header").last.click()
     current = json.loads(export.input_value())

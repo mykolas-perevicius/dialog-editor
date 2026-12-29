@@ -34,7 +34,7 @@ pub struct Graph(pub Vec<DialogNode>);
 
 impl Graph {
     pub fn parse(json: &str) -> Result<Self, String> {
-        let nodes: Vec<DialogNode> = serde_json::from_str(json).map_err(|e| e.to_string())?;
+        let mut nodes: Vec<DialogNode> = serde_json::from_str(json).map_err(|e| e.to_string())?;
         let mut ids = HashSet::new();
         for n in &nodes {
             let mut choices = HashSet::new();
@@ -44,6 +44,18 @@ impl Graph {
             if !n.position.x.is_finite() || !n.position.y.is_finite() {
                 return Err("Invalid node position".into());
             }
+        }
+        // Keep declarations on the first node so legacy exports remain plain arrays.
+        let mut variables = crate::rules::Variables::new();
+        for node in &mut nodes {
+            for (name, value) in std::mem::take(&mut node.variables) {
+                if variables.insert(name, value).is_some() {
+                    return Err("Duplicate variable".into());
+                }
+            }
+        }
+        if let Some(first) = nodes.first_mut() {
+            first.variables = variables;
         }
         Ok(Self(nodes))
     }
@@ -87,7 +99,11 @@ impl Graph {
 
     pub fn delete(&mut self, id: &str) {
         let list = &mut self.0;
+        let vars = list.first_mut().map(|n| std::mem::take(&mut n.variables));
         list.retain(|n| n.id != id);
+        if let (Some(first), Some(vars)) = (list.first_mut(), vars) {
+            first.variables = vars;
+        }
         for node in list.iter_mut() {
             node.outputs.retain(|target| target != id);
             for choice in &mut node.choices {
@@ -99,6 +115,7 @@ impl Graph {
     }
     pub fn duplicate(&mut self, id: &str) -> Option<DialogNode> {
         let mut clone = self.0.iter().find(|n| n.id == id)?.clone();
+        clone.variables.clear();
         clone.id = Uuid::new_v4().to_string();
         clone.title = format!("{} Copy", clone.title);
         clone.position.x += 80.0;
