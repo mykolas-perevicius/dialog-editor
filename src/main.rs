@@ -420,6 +420,7 @@ fn App() -> Element {
                                         .unwrap_or(false)
                                 })
                             {
+                                if !nodes.read().confirm_replacement(){return;}
                                 nodes.write().fresh();
                                 ui.set(EditorUiState::default());
                                 import_buffer.set(String::new());
@@ -462,6 +463,7 @@ fn App() -> Element {
                         },
                         "Keep this tab"
                     }
+                    if !nodes.read().corrupt {
                     button {
                         class: "secondary",
                         onclick: move |_| {
@@ -473,12 +475,13 @@ fn App() -> Element {
                                         .unwrap_or(false)
                                 })
                             {
+                                if !nodes.read().confirm_replacement(){return;}
                                 nodes.write().use_browser_copy();
                                 ui.set(EditorUiState::default());
                             }
                         },
                         "Load browser draft"
-                    }
+                    }}
                 }
             }
             div { class: "content",

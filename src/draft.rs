@@ -23,7 +23,7 @@ pub struct Draft {
     pub history: History,
     pub status: &'static str,
     last_saved: Option<String>,
-    corrupt: bool,
+    pub corrupt: bool,
 }
 
 impl Draft {
@@ -38,19 +38,16 @@ impl Draft {
             .as_ref()
             .filter(|text| Some(*text) != last_saved.as_ref())
             .and_then(|text| Graph::parse(text).ok());
-        let conflict = recovery.is_some() && !corrupt;
+        let conflict = recovery.is_some();
         let status = match (&stored, corrupt, conflict) {
+            (_, true, true) => "Unreadable browser draft · recovered this tab",
             (_, true, _) => CORRUPT,
             (_, _, true) => CONFLICT,
             (None, _, _) => FAILED,
             (Some(None), _, _) => "Autosave on · this browser",
             _ => "Restored from this browser",
         };
-        let graph = if corrupt {
-            None
-        } else {
-            recovery.or_else(|| parsed.ok().flatten())
-        };
+        let graph = recovery.or_else(|| parsed.ok().flatten());
         Self {
             history: History::new(graph.unwrap_or_else(|| Graph(sample_dialog()))),
             last_saved,
@@ -74,7 +71,20 @@ impl Draft {
         self.save();
     }
 
+    pub fn confirm_replacement(&self) -> bool {
+        let readable = tab_storage()
+            .and_then(|s| s.get_item(TAB).ok().flatten())
+            .is_some_and(|json| Graph::parse(&json).is_ok_and(|g| !g.0.is_empty()));
+        !readable
+            || web_sys::window().is_some_and(|w| {
+                w.confirm_with_message(
+            "This will overwrite the readable recovery copy in this tab. Discard that copy too?"
+        ).unwrap_or(false)
+            })
+    }
+
     pub fn keep_tab_copy(&mut self) {
+        self.corrupt = false;
         self.conflict = false;
         self.save();
     }
@@ -98,13 +108,14 @@ impl Draft {
     }
 
     pub fn fresh(&mut self) {
+        self.conflict = false;
         self.corrupt = false;
         self.history.edit(|g| *g = Graph::default());
         self.save();
     }
 
     fn save(&mut self) {
-        if self.corrupt {
+        if self.corrupt && !self.conflict {
             return;
         }
         self.status = FAILED;
@@ -112,14 +123,13 @@ impl Draft {
             return;
         };
         // A failed shared write must not leave this tab with a stale recovery snapshot.
-        let protected = tab_storage().is_some_and(|store| {
-            if store.set_item(TAB, &json).is_ok() {
-                true
-            } else {
-                let _ = store.remove_item(TAB);
-                false
+        let protected = tab_storage().is_some_and(|store| store.set_item(TAB, &json).is_ok());
+        if self.corrupt {
+            if protected {
+                self.status = "Unreadable browser draft · saved in this tab only";
             }
-        });
+            return;
+        }
         if protected {
             self.status = "Not saved to browser · kept in this tab until closed";
         }
