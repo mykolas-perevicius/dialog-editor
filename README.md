@@ -65,7 +65,7 @@ cargo install dioxus-cli
 rustup target add wasm32-unknown-unknown
 
 # serve the web build with hot reload
-PATH="$HOME/.cargo/bin:$PATH" dx serve --platform web
+dx serve --platform web
 ```
 
 Visit the printed `http://127.0.0.1:PORT` URL and start dragging nodes around. Press `r` inside the `dx` console to force a rebuild if you tweak Rust sources.
@@ -85,7 +85,6 @@ Dioxus injects the loader into the root `index.html` template. Serve the generat
 | `src/export.rs`, `src/story.html` | Offline story generation and playback. |
 | `index.html` | Page template for Dioxus. |
 | `Dioxus.toml` | DX launch/build configuration. |
-| `logs/latest-build.log` | Capture of the most recent `dx build --platform web` run for diagnostics. |
 | `docs/` | Architecture notes, hand-off instructions, and supplementary guides. |
 
 ## Data Model
@@ -115,15 +114,12 @@ Run `cargo test --locked` for graph and playback tests. With Python Playwright a
 | Task | Command |
 | --- | --- |
 | Format + check | `cargo fmt && cargo check` |
-| Build wasm bundle | `PATH="$HOME/.cargo/bin:$PATH" dx build --platform web` |
-| Live dev server | `PATH="$HOME/.cargo/bin:$PATH" dx serve --platform web` |
-| Tail the last build log | `tail -n 200 logs/latest-build.log` |
+| Build wasm bundle | `dx build --platform web` |
+| Live dev server | `dx serve --platform web` |
 
 The project currently targets **web**. Swapping to desktop/mobile will require the relevant Dioxus features in `Cargo.toml`.
 
-## Logs & Diagnostics
 
-A fresh `dx build --platform web` transcript is stored under `logs/latest-build.log`. Drop additional files in `logs/` whenever you capture browser console dumps or DX traces—Git keeps the folder ready for troubleshooting.
 
 ## Documentation
 

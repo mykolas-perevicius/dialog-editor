@@ -4,15 +4,12 @@ Use this playbook when another Codex CLI session needs to continue work.
 
 ## 1. Bootstrapping
 ```bash
-cd /Users/myko/dialog-editor
-PATH="$HOME/.cargo/bin:$PATH"
 rustup target add wasm32-unknown-unknown # once per machine
 cargo fmt && cargo check
 ```
 
 ## 2. Running the App
 - For live preview: `dx serve --platform web`
-- For deterministic artifacts/logs: `dx build --platform web > logs/latest-build.log`
 
 The web server prints a `127.0.0.1` URL; leave the process running in a dedicated terminal. Use `r` to rebuild after code changes.
 
@@ -23,13 +20,12 @@ The web server prints a `127.0.0.1` URL; leave the process running in a dedicate
 | Update styling | Edit `src/style.css`. |
 | Mutate graph behavior | See `src/editor.rs` for edits and history, and `src/play.rs` for traversal. |
 | Add docs | Place new markdown files under `docs/`. |
-| Capture logs | Drop text into `logs/` (git-tracked directory). |
 
 ## 4. Validation Matrix
 
 1. `cargo fmt`
 2. `cargo check`
-3. `PATH="$HOME/.cargo/bin:$PATH" dx build --platform web`
+3. `dx build --platform web`
 
 All three should succeed before handing back the workspace.
 

@@ -41,7 +41,6 @@ transform: translate(pan.x, pan.y) scale(zoom);
 | File | Purpose |
 | --- | --- |
 | `src/main.rs` | Components, keyboard handling and canvas geometry. |
-| `logs/latest-build.log` | Most recent `dx build --platform web` transcript for troubleshooting. |
 | `Dioxus.toml` | DX platform defaults (web) + asset folders. |
 
 ## Extending the Editor
