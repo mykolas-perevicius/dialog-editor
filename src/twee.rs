@@ -40,8 +40,15 @@ pub fn parse(source: &str) -> Preview {
             } else if matches!(title, "StoryData" | "StoryTitle" | "StoryInit") {
                 Some("special passage")
             } else if header
-                .split(['[', ']', ' '])
-                .any(|tag| matches!(tag, "script" | "stylesheet"))
+                .split('{')
+                .next()
+                .unwrap_or_default()
+                .split_once('[')
+                .and_then(|(_, s)| s.split_once(']'))
+                .is_some_and(|(tags, _)| {
+                    tags.split_whitespace()
+                        .any(|tag| matches!(tag, "script" | "stylesheet"))
+                })
             {
                 Some("script or stylesheet")
             } else if ids.contains_key(title) {
@@ -80,7 +87,7 @@ pub fn parse(source: &str) -> Preview {
             if let Some((label, target)) = link(line) {
                 node.kind = NodeKind::Choice;
                 links.push((number, i, label, target));
-            } else if ["[[", "]]", "<<", ">>", "<", "$("]
+            } else if ["[[", "]]", "<<", ">>", "$("]
                 .iter()
                 .any(|s| line.contains(s))
                 || (line.starts_with('(') && line.contains(':'))
@@ -159,4 +166,21 @@ mod tests {
         assert!(p.graph.0[1].choices[0].target.is_none());
         assert!(parse("No header").graph.0.is_empty());
     }
+}
+
+#[test]
+fn script_in_a_title_and_less_than_in_dialogue_are_prose() {
+    let p = parse(
+        ":: A script for two [stage]\n3 < 5\n:: stylesheet notes\nA<B\n:: Code [other script]\nnever\n:: Theme [stylesheet]\nnever",
+    );
+    assert_eq!(p.graph.0.len(), 3);
+    assert_eq!(p.graph.0[1].text, "3 < 5");
+    assert_eq!(p.graph.0[2].text, "A<B");
+    assert_eq!(
+        p.notes
+            .iter()
+            .filter(|n| n.contains("script or stylesheet"))
+            .count(),
+        2
+    );
 }
