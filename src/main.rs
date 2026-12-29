@@ -550,6 +550,8 @@ fn App() -> Element {
                     }
                 }
                 div { class: "sidebar",
+                    // Keep canvas shortcuts from handling text edits in the inspector.
+                    onkeydown: move |evt: KeyboardEvent| evt.stop_propagation(),
                     h2 { "Controls" }
                     div { class: "toolbar",
                         button { onclick: move |_| add_node(NodeKind::Start, nodes.clone()), "Start" }
