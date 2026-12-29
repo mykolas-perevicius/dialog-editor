@@ -1,5 +1,6 @@
 use crate::model::*;
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::rc::Rc;
 use uuid::Uuid;
 
 pub const GRID_SIZE: f32 = 50.0;
@@ -181,17 +182,23 @@ impl Graph {
 
 const LIMIT: usize = 100;
 
+// History shares unchanged nodes, including their text and options, across edits.
+type Snapshot = Vec<Rc<DialogNode>>;
+
 #[derive(Default)]
 pub struct History {
     pub current: Graph,
-    past: VecDeque<Graph>,
-    future: Vec<Graph>,
+    saved: Snapshot,
+    past: VecDeque<Snapshot>,
+    future: Vec<Snapshot>,
 }
 
 impl History {
     pub fn new(current: Graph) -> Self {
+        let saved = current.0.iter().cloned().map(Rc::new).collect();
         Self {
             current,
+            saved,
             ..Self::default()
         }
     }
@@ -203,17 +210,27 @@ impl History {
     }
 
     pub fn edit<T>(&mut self, change: impl FnOnce(&mut Graph) -> T) -> (T, bool) {
-        let before = self.current.clone();
         let result = change(&mut self.current);
-        let changed = before != self.current;
-        if changed {
-            if self.past.len() == LIMIT {
-                self.past.pop_front();
-            }
-            self.past.push_back(before);
-            self.future.clear();
+        if self.current.0.iter().eq(self.saved.iter().map(Rc::as_ref)) {
+            return (result, false);
         }
-        (result, changed)
+        let prior: HashMap<_, _> = self.saved.iter().map(|n| (n.id.as_str(), n)).collect();
+        let next = self
+            .current
+            .0
+            .iter()
+            .map(|n| match prior.get(n.id.as_str()) {
+                Some(old) if old.as_ref() == n => Rc::clone(old),
+                _ => Rc::new(n.clone()),
+            })
+            .collect();
+        if self.past.len() == LIMIT {
+            self.past.pop_front();
+        }
+        self.past
+            .push_back(std::mem::replace(&mut self.saved, next));
+        self.future.clear();
+        (result, true)
     }
 
     pub fn step(&mut self, redo: bool) -> bool {
@@ -222,13 +239,14 @@ impl History {
                 return false;
             };
             self.past
-                .push_back(std::mem::replace(&mut self.current, next));
+                .push_back(std::mem::replace(&mut self.saved, next));
         } else {
             let Some(prev) = self.past.pop_back() else {
                 return false;
             };
-            self.future.push(std::mem::replace(&mut self.current, prev));
+            self.future.push(std::mem::replace(&mut self.saved, prev));
         }
+        self.current.0 = self.saved.iter().map(|n| n.as_ref().clone()).collect();
         true
     }
 }
@@ -279,6 +297,18 @@ mod tests {
         round_trip(&mut h, |g| g.delete(&ids));
         assert!(h.current.0[0].outputs.is_empty());
         assert_eq!(h.current.0.len(), 7);
+    }
+
+    #[test]
+    fn large_unchanged_text_is_shared_and_old_edits_are_evicted() {
+        let mut graph = Graph(sample_dialog());
+        graph.0[1].text = "x".repeat(100_000);
+        let mut h = History::new(graph);
+        for i in 0..3000 {
+            h.edit(|g| g.0[0].text = i.to_string());
+        }
+        assert_eq!(h.past.len(), LIMIT);
+        assert!(h.past.iter().all(|snap| Rc::ptr_eq(&snap[1], &h.saved[1])));
     }
 
     fn round_trip(h: &mut History, change: impl FnOnce(&mut Graph)) {

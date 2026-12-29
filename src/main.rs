@@ -367,6 +367,22 @@ fn App() -> Element {
                     span { "Zoom: {zoom_display}" }
                 }
             }
+            if nodes.read().conflict {
+                div {class:"conflict",
+                    span {"Keep this tab open until you choose a draft."}
+                    button { onclick:move |_|{
+                        if web_sys::window().is_some_and(|w|w.confirm_with_message("Replace the shared browser draft with this tab’s version?").unwrap_or(false)){
+                            nodes.write().keep_tab_copy();
+                        }
+                    },"Keep this tab"}
+                    button { class:"secondary",onclick:move |_|{
+                        if web_sys::window().is_some_and(|w|w.confirm_with_message("Replace this tab’s edits with the browser draft?").unwrap_or(false)){
+                            nodes.write().use_browser_copy();
+                            ui.set(EditorUiState::default());
+                        }
+                    },"Load browser draft"}
+                }
+            }
             div { class: "content",
                 div {
                     class: "canvas",

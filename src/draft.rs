@@ -5,6 +5,8 @@ use crate::{
 };
 
 const KEY: &str = "dialog-editor.draft.v1";
+const TAB: &str = "dialog-editor.tab.v1";
+const CONFLICT: &str = "Draft changed elsewhere · saved in this tab only";
 const FAILED: &str = "Not saved · export JSON to keep your work";
 const CORRUPT: &str = "Unreadable draft · autosave paused until Start fresh";
 
@@ -12,7 +14,12 @@ fn storage() -> Option<web_sys::Storage> {
     web_sys::window()?.local_storage().ok()?
 }
 
+fn tab_storage() -> Option<web_sys::Storage> {
+    web_sys::window()?.session_storage().ok()?
+}
+
 pub struct Draft {
+    pub conflict: bool,
     pub history: History,
     pub status: &'static str,
     last_saved: Option<String>,
@@ -25,23 +32,51 @@ impl Draft {
         let last_saved = stored.clone().flatten();
         let parsed = last_saved.as_deref().map(Graph::parse).transpose();
         let corrupt = parsed.is_err();
-        let status = match (&stored, corrupt) {
-            (None, _) => FAILED,
-            (_, true) => CORRUPT,
-            (Some(None), _) => "Autosave on · this browser",
+        // Keep both versions even when two tabs wrote between the storage check and set.
+        let tab = tab_storage().and_then(|s| s.get_item(TAB).ok().flatten());
+        let recovery = tab
+            .as_ref()
+            .filter(|text| Some(*text) != last_saved.as_ref())
+            .and_then(|text| Graph::parse(text).ok());
+        let conflict = recovery.is_some() && !corrupt;
+        let status = match (&stored, corrupt, conflict) {
+            (_, true, _) => CORRUPT,
+            (_, _, true) => CONFLICT,
+            (None, _, _) => FAILED,
+            (Some(None), _, _) => "Autosave on · this browser",
             _ => "Restored from this browser",
         };
+        let graph = if corrupt {
+            None
+        } else {
+            recovery.or_else(|| parsed.ok().flatten())
+        };
         Self {
-            history: History::new(
-                parsed
-                    .ok()
-                    .flatten()
-                    .unwrap_or_else(|| Graph(sample_dialog())),
-            ),
+            history: History::new(graph.unwrap_or_else(|| Graph(sample_dialog()))),
             last_saved,
             status,
             corrupt,
+            conflict,
         }
+    }
+
+    pub fn use_browser_copy(&mut self) {
+        let Some(store) = storage() else { return };
+        let Ok(existing) = store.get_item(KEY) else {
+            return;
+        };
+        let Ok(graph) = Graph::parse(existing.as_deref().unwrap_or("[]")) else {
+            return;
+        };
+        self.history.edit(|g| *g = graph);
+        self.last_saved = existing;
+        self.conflict = false;
+        self.save();
+    }
+
+    pub fn keep_tab_copy(&mut self) {
+        self.conflict = false;
+        self.save();
     }
 
     pub fn nodes(&self) -> &[DialogNode] {
@@ -73,17 +108,35 @@ impl Draft {
             return;
         }
         self.status = FAILED;
+        let Ok(json) = serde_json::to_string(self.nodes()) else {
+            return;
+        };
+        // A failed shared write must not leave this tab with a stale recovery snapshot.
+        let protected = tab_storage().is_some_and(|store| {
+            if store.set_item(TAB, &json).is_ok() {
+                true
+            } else {
+                let _ = store.remove_item(TAB);
+                false
+            }
+        });
+        if protected {
+            self.status = "Not saved to browser · kept in this tab until closed";
+        }
         let Some(store) = storage() else { return };
         let Ok(existing) = store.get_item(KEY) else {
             return;
         };
-        if existing != self.last_saved {
-            self.status = "Draft changed elsewhere · export JSON before reloading";
+        if existing != self.last_saved || self.conflict {
+            self.last_saved = existing;
+            self.conflict = true;
+            self.status = if protected {
+                CONFLICT
+            } else {
+                "Draft changed elsewhere · not saved · export JSON"
+            };
             return;
         }
-        let Ok(json) = serde_json::to_string(self.nodes()) else {
-            return;
-        };
         if store.set_item(KEY, &json).is_ok() {
             self.last_saved = Some(json);
             self.status = "Saved in this browser";
