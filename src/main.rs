@@ -10,6 +10,7 @@ mod export;
 mod model;
 mod play;
 mod rules;
+mod twee;
 use draft::Draft;
 use editor::{DragState, GRID_SIZE, Graph};
 use model::*;
@@ -636,6 +637,7 @@ fn App() -> Element {
                         }
                     }
                     VariablesPanel { nodes }
+                    TweeImport { nodes, ui }
                     { inspector_panel }
                     div { class: "export-section",
                         h3 { "Export JSON" }
@@ -1078,5 +1080,46 @@ fn RuleFields(mut nodes: Signal<Draft>, node_id: String, choice: ChoiceOption) -
             nodes.write().edit(|g|g.update(&id,|n|if let Some(c)=n.choices.iter_mut().find(|c| c.id==choice.id){c.effect=e.value();}));
         }}
         if let Err(error)=validation { small {class:"warning","{error}"} }
+    }
+}
+
+#[component]
+fn TweeImport(mut nodes: Signal<Draft>, mut ui: Signal<EditorUiState>) -> Element {
+    let mut source = use_signal(String::new);
+    let mut preview = use_signal(|| None::<twee::Preview>);
+    let mut error = use_signal(String::new);
+    let report = preview.read();
+    rsx! {
+        details {class:"variables twee",
+            summary {"Import Twee"}
+            p {"Open a .twee file or paste passages. Put links like [[Go->Harbor]] on their own lines."}
+            input {r#type:"file",accept:".twee,.tw,.txt", onchange:move |event| async move {
+                if let Some(file)=event.files().first() {
+                    preview.set(None);
+                    error.set(String::new());
+                    match file.read_string().await {
+                        Ok(text)=>source.set(text),
+                        Err(_)=>error.set("Could not read the file.".into()),
+                    }
+                }
+            }}
+            textarea {rows:6,placeholder:":: Start",value:"{source}",oninput:move |e|{source.set(e.value());preview.set(None);error.set(String::new());}}
+            button {onclick:move |_|preview.set(Some(twee::parse(&source.read()))),"Preview import"}
+            if !error.read().is_empty() { p {class:"warning","{error}"} }
+            if let Some(p)=report.as_ref() {
+                h4 {"{p.graph.0.len().saturating_sub(1)} passages · Import report"}
+                if p.notes.is_empty() {p {"Nothing skipped."}}
+                ul {for note in &p.notes {li {"{note}"}}}
+                if !p.graph.0.is_empty() {
+                    button {onclick:move |_|{
+                        let graph=preview.read().as_ref().unwrap().graph.clone();
+                        nodes.write().edit(|g|*g=graph);
+                        ui.set(EditorUiState::default());
+                        frame_all_nodes(nodes,ui);
+                        preview.set(None);
+                    },"Replace draft with Twee"}
+                }
+            }
+        }
     }
 }
