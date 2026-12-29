@@ -6,6 +6,7 @@ use dioxus::prelude::*;
 use keyboard_types::{Key, Modifiers};
 mod draft;
 mod editor;
+mod export;
 mod model;
 mod play;
 mod rules;
@@ -357,6 +358,10 @@ fn App() -> Element {
                         }
                     }, "Start fresh" }
                     button { onclick: move |_| playing.set(true), "Play" }
+                    button { class: "share", onclick: move |_| {
+                        if let Err(message) = export::download(nodes.read().nodes())
+                            && let Some(window) = web_sys::window() { let _ = window.alert_with_message(message); }
+                    }, "Export playable story" }
                     span { "Nodes: {snapshot_nodes.len()}" }
                     span { "Zoom: {zoom_display}" }
                 }
