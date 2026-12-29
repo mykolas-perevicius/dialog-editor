@@ -44,7 +44,7 @@ The editor reads/writes a straightforward JSON array of `DialogNode` objects. Ea
 
 ## Import Tips
 
-1. Click **Load** in the sidebar, paste JSON that matches the schema, and the canvas is replaced wholesale.
+1. Paste JSON in the sidebar and click **Load**. Invalid JSON or duplicate IDs leave the current graph intact. Undo restores the previous graph after a successful load.
 2. Missing fields are defaulted (e.g., `outputs`/`choices` default to empty arrays).
 3. Unknown `kind` strings will fail to parse—validate ahead of time or guard with your own tooling.
 
@@ -52,4 +52,4 @@ The editor reads/writes a straightforward JSON array of `DialogNode` objects. Ea
 
 - Use the read-only **Export JSON** textarea to copy the current graph.
 - The JSON is already “pretty printed” for diff-friendly commits and handcrafted edits.
-- For RON or custom formats, deserialize using the same struct definition in `src/main.rs` and transform as needed.
+- For RON or custom formats, deserialize using the same struct definition in `src/model.rs` and transform as needed.

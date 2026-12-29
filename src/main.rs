@@ -4,14 +4,18 @@ use dioxus::events::{FormEvent, KeyboardEvent, PointerEvent, WheelEvent};
 use dioxus::html::input_data::MouseButton;
 use dioxus::prelude::*;
 use keyboard_types::{Key, Modifiers};
-use serde::{Deserialize, Serialize};
+mod draft;
+mod editor;
+mod model;
+mod play;
+use draft::Draft;
+use editor::{DragState, GRID_SIZE, Graph};
+use model::*;
 use std::collections::HashMap;
-use uuid::Uuid;
 
 const CANVAS_EXTENT: f32 = 3600.0;
 const NODE_WIDTH: f32 = 240.0;
 const NODE_HEIGHT: f32 = 150.0;
-const GRID_SIZE: f32 = 50.0;
 const VIEWPORT_WIDTH: f32 = 1280.0;
 const VIEWPORT_HEIGHT: f32 = 720.0;
 const FRAME_MARGIN: f32 = 200.0;
@@ -22,11 +26,29 @@ fn main() {
 
 #[component]
 fn App() -> Element {
-    let mut nodes = use_signal(sample_dialog);
+    let mut nodes = use_signal(Draft::load);
     let mut ui = use_signal(EditorUiState::default);
+    let mut last_cursor = use_signal(Point::default);
     let mut import_buffer = use_signal(String::new);
 
-    let snapshot_nodes = nodes.read().clone();
+    let mut import_error = use_signal(String::new);
+    let mut playing = use_signal(|| false);
+    use_history_keys(nodes, ui, playing);
+    let mut snapshot_nodes = nodes.read().nodes().to_vec();
+    if *playing.read() {
+        return rsx! {
+            style { "{STYLE}" }
+            Player { nodes: snapshot_nodes, on_exit: move |_| playing.set(false) }
+        };
+    }
+    if let Some(drag) = &ui.read().dragging
+        && let Some(node) = snapshot_nodes.iter_mut().find(|n| n.id == drag.node_id)
+    {
+        node.position = drag.preview;
+    }
+    let can_undo = nodes.read().history.can_undo();
+    let can_redo = nodes.read().history.can_redo();
+    let status = nodes.read().status;
     let snapshot_ui = ui.read().clone();
     let selected_id = snapshot_ui.selected_node.clone();
     let connecting_snapshot = snapshot_ui.connecting.clone();
@@ -72,7 +94,7 @@ fn App() -> Element {
                     value: "{node.title}",
                     oninput: move |evt: FormEvent| {
                         let value = evt.value();
-                        update_node_text(&title_node_id, nodes.clone(), move |n| n.title = value.clone());
+                        nodes.write().edit(|g| g.update(&title_node_id, |n| n.title = value));
                     },
                 }
                 label { "Speaker" }
@@ -81,10 +103,7 @@ fn App() -> Element {
                     placeholder: "Optional speaker",
                     oninput: move |evt: FormEvent| {
                         let value = evt.value();
-                        update_node_text(&speaker_node_id, nodes.clone(), move |n| {
-                            let trimmed = value.trim().to_string();
-                            n.speaker = if trimmed.is_empty() { None } else { Some(trimmed.clone()) };
-                        });
+                        nodes.write().edit(|g| g.update(&speaker_node_id, |n| n.speaker = (!value.is_empty()).then_some(value)));
                     },
                 }
                 label { "Dialog Text" }
@@ -93,7 +112,7 @@ fn App() -> Element {
                     rows: 6,
                     oninput: move |evt: FormEvent| {
                         let value = evt.value();
-                        update_node_text(&text_node_id, nodes.clone(), move |n| n.text = value.clone());
+                        nodes.write().edit(|g| g.update(&text_node_id, |n| n.text = value));
                     },
                 }
                 if node.kind == NodeKind::Choice {
@@ -113,7 +132,7 @@ fn App() -> Element {
                                             value: "{choice.label}",
                                             oninput: move |evt: FormEvent| {
                                                 let value = evt.value();
-                                                update_choice(&input_node_id, &input_choice_id, nodes.clone(), move |opt| opt.label = value.clone());
+                                                nodes.write().edit(|g| g.label(&input_node_id, &input_choice_id, value));
                                             },
                                         }
                                         if let Some(target) = &choice.target {
@@ -125,7 +144,7 @@ fn App() -> Element {
                                             class: "danger",
                                             onclick: move |evt| {
                                                 evt.stop_propagation();
-                                                remove_choice(&remove_node_id, &remove_choice_id, nodes.clone());
+                                                nodes.write().edit(|g| g.remove_choice(&remove_node_id, &remove_choice_id));
                                             },
                                             "Remove"
                                         }
@@ -137,7 +156,7 @@ fn App() -> Element {
                             class: "ghost",
                             onclick: {
                                 let add_node_id = node_id.clone();
-                                move |_| add_choice_option(&add_node_id, nodes.clone())
+                                move |_| nodes.write().edit(|g| g.add_choice(&add_node_id))
                             },
                             "Add Choice"
                         }
@@ -147,17 +166,17 @@ fn App() -> Element {
                     button {
                         onclick: {
                             let focus_data = node.clone();
-                            move |_| focus_on_node(&focus_data, ui.clone())
+                            move |_| focus_on_node(&focus_data, ui)
                         },
                         "Focus Node"
                     }
                     button {
-                        onclick: move |_| duplicate_node(&node_id, nodes.clone(), ui.clone()),
+                        onclick: move |_| duplicate_node(&node_id, nodes, ui),
                         "Duplicate"
                     }
                     button {
                         class: "danger",
-                        onclick: move |_| delete_node(&delete_node_id, nodes.clone(), ui.clone()),
+                        onclick: move |_| delete_node(&delete_node_id, nodes, ui),
                         "Delete"
                     }
                 }
@@ -180,8 +199,6 @@ fn App() -> Element {
     );
 
     let handle_pointer_move = {
-        let mut nodes = nodes.clone();
-        let mut ui = ui.clone();
         move |evt: PointerEvent| {
             let cursor = pointer_position(&evt);
             let (drag_state, pan_state, zoom, snap_to_grid) = {
@@ -193,26 +210,12 @@ fn App() -> Element {
                     state.snap_to_grid,
                 )
             };
-            {
-                let mut state = ui.write();
-                state.last_cursor = cursor;
-            }
+            // Cursor motion alone should not rerender and serialize the graph.
+            last_cursor.set(cursor);
 
             if let Some(drag) = drag_state {
-                let delta_screen = Point {
-                    x: (cursor.x - drag.pointer_start.x) / zoom,
-                    y: (cursor.y - drag.pointer_start.y) / zoom,
-                };
-                let mut new_position = Point {
-                    x: drag.node_start.x + delta_screen.x,
-                    y: drag.node_start.y + delta_screen.y,
-                };
-                if snap_to_grid {
-                    new_position = snap_point(new_position);
-                }
-                let mut node_list = nodes.write();
-                if let Some(node) = node_list.iter_mut().find(|n| n.id == drag.node_id) {
-                    node.position = new_position;
+                if let Some(active) = &mut ui.write().dragging {
+                    active.preview = drag.position(cursor, zoom, snap_to_grid);
                 }
             } else if let Some(panning) = pan_state {
                 let mut state = ui.write();
@@ -225,16 +228,20 @@ fn App() -> Element {
     };
 
     let stop_dragging = {
-        let mut ui = ui.clone();
         move |_evt: PointerEvent| {
             let mut state = ui.write();
-            state.dragging = None;
+            if let Some(drag) = state.dragging.take()
+                && drag.preview != drag.node_start
+            {
+                nodes
+                    .write()
+                    .edit(|g| g.update(&drag.node_id, |n| n.position = drag.preview));
+            }
             state.panning = None;
         }
     };
 
     let handle_wheel = {
-        let mut ui = ui.clone();
         move |evt: WheelEvent| {
             let delta_vector = evt.data().delta().strip_units();
             if delta_vector.y.abs() < f64::EPSILON {
@@ -242,7 +249,7 @@ fn App() -> Element {
             }
             let zoom_factor = if delta_vector.y > 0.0 { 0.9 } else { 1.1 };
             let mut state = ui.write();
-            let cursor = state.last_cursor;
+            let cursor = *last_cursor.peek();
             let new_zoom = (state.zoom * zoom_factor).clamp(0.3, 2.5);
             if (new_zoom - state.zoom).abs() < f32::EPSILON {
                 return;
@@ -258,7 +265,6 @@ fn App() -> Element {
     };
 
     let deselect_canvas = {
-        let mut ui = ui.clone();
         move |_| {
             let mut state = ui.write();
             if state.connecting.is_some() {
@@ -270,8 +276,8 @@ fn App() -> Element {
     };
 
     let handle_key = {
-        let nodes_signal = nodes.clone();
-        let mut ui_signal = ui.clone();
+        let nodes_signal = nodes;
+        let mut ui_signal = ui;
         move |evt: KeyboardEvent| {
             let mut handled = false;
             match evt.key() {
@@ -280,7 +286,7 @@ fn App() -> Element {
                         let state = ui_signal.read();
                         state.selected_node.clone()
                     } {
-                        delete_node(&selected, nodes_signal.clone(), ui_signal.clone());
+                        delete_node(&selected, nodes_signal, ui_signal);
                         handled = true;
                     }
                 }
@@ -291,16 +297,12 @@ fn App() -> Element {
                     match normalized.as_str() {
                         "f" => {
                             if shift {
-                                frame_all_nodes(nodes_signal.clone(), ui_signal.clone());
+                                frame_all_nodes(nodes_signal, ui_signal);
                             } else if let Some(selected) = {
                                 let state = ui_signal.read();
                                 state.selected_node.clone()
                             } {
-                                focus_on_node_by_id(
-                                    &selected,
-                                    nodes_signal.clone(),
-                                    ui_signal.clone(),
-                                );
+                                focus_on_node_by_id(&selected, nodes_signal, ui_signal);
                             }
                             handled = true;
                         }
@@ -309,7 +311,7 @@ fn App() -> Element {
                                 let state = ui_signal.read();
                                 state.selected_node.clone()
                             } {
-                                duplicate_node(&selected, nodes_signal.clone(), ui_signal.clone());
+                                duplicate_node(&selected, nodes_signal, ui_signal);
                                 handled = true;
                             }
                         }
@@ -341,6 +343,18 @@ fn App() -> Element {
             div { class: "app-header",
                 h1 { "Dioxus Dialog Editor" }
                 div { class: "header-actions",
+                    span { class: "save-status", role: "status", "{status}" }
+                    button { class: "secondary", disabled: !can_undo, title: "Ctrl+Z", onclick: move |_| step(nodes, ui, false), "Undo" }
+                    button { class: "secondary", disabled: !can_redo, title: "Ctrl+Shift+Z", onclick: move |_| step(nodes, ui, true), "Redo" }
+                    button { class: "ghost", onclick: move |_| {
+                        if web_sys::window().is_some_and(|w| w.confirm_with_message("Replace the browser draft with a blank canvas? You can undo until you reload.").unwrap_or(false)) {
+                            nodes.write().fresh();
+                            ui.set(EditorUiState::default());
+                            import_buffer.set(String::new());
+                            import_error.set(String::new());
+                        }
+                    }, "Start fresh" }
+                    button { onclick: move |_| playing.set(true), "Play" }
                     span { "Nodes: {snapshot_nodes.len()}" }
                     span { "Zoom: {zoom_display}" }
                 }
@@ -349,18 +363,17 @@ fn App() -> Element {
                 div {
                     class: "canvas",
                     onpointermove: handle_pointer_move,
-                    onpointerup: stop_dragging.clone(),
+                    onpointerup: stop_dragging, onpointercancel: stop_dragging,
                     onpointerleave: stop_dragging,
                     onclick: deselect_canvas,
                     onwheel: handle_wheel,
                     onpointerdown: {
-                        let mut ui = ui.clone();
                         move |evt: PointerEvent| {
                             let button = pointer_button(&evt);
                             if button == Some(MouseButton::Auxiliary) {
                                 let cursor = pointer_position(&evt);
                                 let mut state = ui.write();
-                                state.last_cursor = cursor;
+                                last_cursor.set(cursor);
                                 state.panning = Some(PanState {
                                     pointer_start: cursor,
                                     pan_start: state.pan,
@@ -372,7 +385,7 @@ fn App() -> Element {
                     style: format!("background-position: {grid_offset};", grid_offset = canvas_grid_offset),
                     div { class: "canvas-inner",
                         style: format!(
-                            "width: {0}px; height: {0}px; transform: scale({1}) translate({2}px, {3}px);",
+                            "width: {0}px; height: {0}px; transform: translate({2}px, {3}px) scale({1});",
                             CANVAS_EXTENT,
                             snapshot_ui.zoom,
                             snapshot_ui.pan.x,
@@ -380,7 +393,7 @@ fn App() -> Element {
                         ),
                         svg {
                             class: "connection-layer",
-                            view_box: "0 0 {0} {0}",
+                            view_box: "0 0 {CANVAS_EXTENT} {CANVAS_EXTENT}",
                             width: CANVAS_EXTENT as f64,
                             height: CANVAS_EXTENT as f64,
                             {
@@ -410,7 +423,7 @@ fn App() -> Element {
                                     Some(ConnectionSource::Choice { node_id, .. }) => node_id == &node.id,
                                     None => false,
                                 };
-                                let disable_output_connect = matches!(
+                                let disable_output_connect = matches!(node.kind, NodeKind::Choice | NodeKind::End) || matches!(
                                     &connecting_state,
                                     Some(ConnectionSource::Output { node_id }) if node_id == &node.id
                                 );
@@ -431,8 +444,8 @@ fn App() -> Element {
                                         class: "{class_attr}",
                                         style: "{node_style}",
                                         onclick: {
-                                            let mut ui_signal = ui.clone();
-                                            let mut nodes_signal = nodes.clone();
+                                            let mut ui_signal = ui;
+                                            let mut nodes_signal = nodes;
                                             let node_id = node.id.clone();
                                             move |evt| {
                                                 evt.stop_propagation();
@@ -441,15 +454,14 @@ fn App() -> Element {
                                                     state.connecting = None;
                                                     state.selected_node = Some(node_id.clone());
                                                     drop(state);
-                                                    let mut list = nodes_signal.write();
-                                                    finalize_connection(&source, &node_id, &mut list);
+                                                    nodes_signal.write().edit(|g| g.connect(&source, &node_id));
                                                 } else {
                                                     state.selected_node = Some(node_id.clone());
                                                 }
                                             }
                                         },
                                         onpointerdown: {
-                                            let mut ui_signal = ui.clone();
+                                            let mut ui_signal = ui;
                                             let node_id = node.id.clone();
                                             move |evt: PointerEvent| {
                                                 evt.stop_propagation();
@@ -457,15 +469,15 @@ fn App() -> Element {
                                                 let button = pointer_button(&evt);
                                                 if button == Some(MouseButton::Primary) {
                                                     let mut state = ui_signal.write();
-                                                    state.last_cursor = cursor;
+                                                    last_cursor.set(cursor);
                                                     state.dragging = Some(DragState {
                                                         node_id: node_id.clone(),
                                                         pointer_start: cursor,
-                                                        node_start: node.position,
+                                                        node_start: node.position, preview: node.position,
                                                     });
                                                 } else if button == Some(MouseButton::Auxiliary) {
                                                     let mut state = ui_signal.write();
-                                                    state.last_cursor = cursor;
+                                                    last_cursor.set(cursor);
                                                     state.panning = Some(PanState {
                                                         pointer_start: cursor,
                                                         pan_start: state.pan,
@@ -484,7 +496,7 @@ fn App() -> Element {
                                         div { class: "node-actions",
                                             button {
                                                 onclick: {
-                                                    let mut ui_signal = ui.clone();
+                                                    let mut ui_signal = ui;
                                                     let node_id = node.id.clone();
                                                     move |evt| {
                                                         evt.stop_propagation();
@@ -501,10 +513,9 @@ fn App() -> Element {
                                                 button {
                                                     onclick: {
                                                         let node_id = node.id.clone();
-                                                        let nodes_signal = nodes.clone();
                                                         move |evt| {
                                                             evt.stop_propagation();
-                                                            add_choice_option(&node_id, nodes_signal.clone());
+                                                            nodes.write().edit(|g| g.add_choice(&node_id));
                                                         }
                                                     },
                                                     "Add Choice"
@@ -517,7 +528,7 @@ fn App() -> Element {
                                                     node.choices.iter().enumerate().map(|(idx, choice)| {
                                                         let choice = choice.clone();
                                                         let node_id = node.id.clone();
-                                                        let mut ui_signal = ui.clone();
+                                                        let mut ui_signal = ui;
                                                         rsx! {
                                                             div { class: "choice-row",
                                                                 span { "{idx + 1}. {choice.label}" }
@@ -554,10 +565,10 @@ fn App() -> Element {
                     onkeydown: move |evt: KeyboardEvent| evt.stop_propagation(),
                     h2 { "Controls" }
                     div { class: "toolbar",
-                        button { onclick: move |_| add_node(NodeKind::Start, nodes.clone()), "Start" }
-                        button { onclick: move |_| add_node(NodeKind::Dialog, nodes.clone()), "Dialog" }
-                        button { onclick: move |_| add_node(NodeKind::Choice, nodes.clone()), "Choice" }
-                        button { onclick: move |_| add_node(NodeKind::End, nodes.clone()), "End" }
+                        button { onclick: move |_| nodes.write().edit(|g| g.add(NodeKind::Start)), "Start" }
+                        button { onclick: move |_| nodes.write().edit(|g| g.add(NodeKind::Dialog)), "Dialog" }
+                        button { onclick: move |_| nodes.write().edit(|g| g.add(NodeKind::Choice)), "Choice" }
+                        button { onclick: move |_| nodes.write().edit(|g| g.add(NodeKind::End)), "End" }
                     }
                     div { class: "canvas-controls",
                         button {
@@ -566,7 +577,6 @@ fn App() -> Element {
                                 if snapshot_ui.snap_to_grid { "active" } else { "" }
                             ),
                             onclick: {
-                                let mut ui = ui.clone();
                                 move |_| {
                                     let mut state = ui.write();
                                     state.snap_to_grid = !state.snap_to_grid;
@@ -576,7 +586,7 @@ fn App() -> Element {
                         }
                         button {
                             class: "secondary",
-                            onclick: move |_| frame_all_nodes(nodes.clone(), ui.clone()),
+                            onclick: move |_| frame_all_nodes(nodes, ui),
                             "Frame All"
                         }
                     }
@@ -597,8 +607,7 @@ fn App() -> Element {
                                     search_results.iter().map(|(id, title)| {
                                         let node_id = id.clone();
                                         let title_text = title.clone();
-                                        let mut ui = ui.clone();
-                                        let nodes = nodes.clone();
+
                                         rsx! {
                                             li {
                                                 key: "{node_id}",
@@ -607,7 +616,7 @@ fn App() -> Element {
                                                         let mut state = ui.write();
                                                         state.selected_node = Some(node_id.clone());
                                                     }
-                                                    focus_on_node_by_id(&node_id, nodes.clone(), ui.clone());
+                                                    focus_on_node_by_id(&node_id, nodes, ui);
                                                 },
                                                 "{title_text}"
                                             }
@@ -632,20 +641,24 @@ fn App() -> Element {
                         }
                         button {
                             onclick: {
-                                let mut ui = ui.clone();
                                 move |_| {
                                     let data = import_buffer.read().clone();
-                                    if let Ok(parsed) = serde_json::from_str::<Vec<DialogNode>>(&data) {
-                                        nodes.set(parsed);
-                                        let mut state = ui.write();
-                                        state.selected_node = None;
-                                        state.connecting = None;
-                                        import_buffer.set(String::new());
+                                    match Graph::parse(&data) {
+                                        Err(message) => import_error.set(format!("Could not load JSON · {message}")),
+                                        Ok(parsed) => {
+                                            nodes.write().edit(|g| *g = parsed);
+                                            import_error.set(String::new());
+                                            let mut state = ui.write();
+                                            state.selected_node = None;
+                                            state.connecting = None;
+                                            import_buffer.set(String::new());
+                                        }
                                     }
                                 }
                             },
                             "Load"
                         }
+                        if !import_error.read().is_empty() { p { role: "alert", "{import_error}" } }
                     }
                 }
             }
@@ -653,26 +666,8 @@ fn App() -> Element {
     }
 }
 
-fn add_node(kind: NodeKind, mut nodes: Signal<Vec<DialogNode>>) {
-    let position = Point {
-        x: 200.0 + nodes.read().len() as f32 * 40.0,
-        y: 120.0 + nodes.read().len() as f32 * 30.0,
-    };
-    nodes.write().push(DialogNode::new(kind, position));
-}
-
-fn delete_node(id: &str, mut nodes: Signal<Vec<DialogNode>>, mut ui: Signal<EditorUiState>) {
-    let mut list = nodes.write();
-    list.retain(|n| n.id != id);
-    for node in list.iter_mut() {
-        node.outputs.retain(|target| target != id);
-        for choice in &mut node.choices {
-            if choice.target.as_deref() == Some(id) {
-                choice.target = None;
-            }
-        }
-    }
-    drop(list);
+fn delete_node(id: &str, mut nodes: Signal<Draft>, mut ui: Signal<EditorUiState>) {
+    nodes.write().edit(|graph| graph.delete(id));
     let mut state = ui.write();
     if state.selected_node.as_deref() == Some(id) {
         state.selected_node = None;
@@ -686,21 +681,9 @@ fn delete_node(id: &str, mut nodes: Signal<Vec<DialogNode>>, mut ui: Signal<Edit
     }
 }
 
-fn duplicate_node(
-    node_id: &str,
-    mut nodes: Signal<Vec<DialogNode>>,
-    mut ui: Signal<EditorUiState>,
-) {
-    let original = nodes.read().iter().find(|n| n.id == node_id).cloned();
-    if let Some(mut clone) = original {
-        clone.id = Uuid::new_v4().to_string();
-        clone.title = format!("{} Copy", clone.title);
-        clone.position.x += 80.0;
-        clone.position.y += 60.0;
-        for choice in &mut clone.choices {
-            choice.id = Uuid::new_v4().to_string();
-        }
-        nodes.write().push(clone.clone());
+fn duplicate_node(node_id: &str, mut nodes: Signal<Draft>, mut ui: Signal<EditorUiState>) {
+    let clone = nodes.write().edit(|graph| graph.duplicate(node_id));
+    if let Some(clone) = clone {
         {
             let mut state = ui.write();
             state.selected_node = Some(clone.id.clone());
@@ -709,8 +692,9 @@ fn duplicate_node(
     }
 }
 
-fn frame_all_nodes(nodes: Signal<Vec<DialogNode>>, mut ui: Signal<EditorUiState>) {
-    let list = nodes.read();
+fn frame_all_nodes(nodes: Signal<Draft>, mut ui: Signal<EditorUiState>) {
+    let draft = nodes.read();
+    let list = draft.nodes();
     if list.is_empty() {
         return;
     }
@@ -724,7 +708,7 @@ fn frame_all_nodes(nodes: Signal<Vec<DialogNode>>, mut ui: Signal<EditorUiState>
         max_x = max_x.max(node.position.x + NODE_WIDTH);
         max_y = max_y.max(node.position.y + NODE_HEIGHT);
     }
-    drop(list);
+    drop(draft);
     let width = (max_x - min_x).max(1.0);
     let height = (max_y - min_y).max(1.0);
     let avail_w = (VIEWPORT_WIDTH - FRAME_MARGIN).max(240.0);
@@ -755,78 +739,15 @@ fn focus_on_node(node: &DialogNode, mut ui: Signal<EditorUiState>) {
     };
 }
 
-fn focus_on_node_by_id(node_id: &str, nodes: Signal<Vec<DialogNode>>, ui: Signal<EditorUiState>) {
-    if let Some(node) = nodes.read().iter().find(|n| n.id == node_id).cloned() {
+fn focus_on_node_by_id(node_id: &str, nodes: Signal<Draft>, ui: Signal<EditorUiState>) {
+    if let Some(node) = nodes
+        .read()
+        .nodes()
+        .iter()
+        .find(|n| n.id == node_id)
+        .cloned()
+    {
         focus_on_node(&node, ui);
-    }
-}
-
-fn add_choice_option(node_id: &str, mut nodes: Signal<Vec<DialogNode>>) {
-    if let Some(node) = nodes
-        .write()
-        .iter_mut()
-        .find(|n| n.id == node_id && n.kind == NodeKind::Choice)
-    {
-        node.choices.push(ChoiceOption::new("New option"));
-    }
-}
-
-fn remove_choice(node_id: &str, choice_id: &str, mut nodes: Signal<Vec<DialogNode>>) {
-    if let Some(node) = nodes
-        .write()
-        .iter_mut()
-        .find(|n| n.id == node_id && n.kind == NodeKind::Choice)
-    {
-        node.choices.retain(|c| c.id != choice_id);
-    }
-}
-
-fn update_choice<F>(node_id: &str, choice_id: &str, mut nodes: Signal<Vec<DialogNode>>, mut f: F)
-where
-    F: FnMut(&mut ChoiceOption) + 'static,
-{
-    if let Some(node) = nodes
-        .write()
-        .iter_mut()
-        .find(|n| n.id == node_id && n.kind == NodeKind::Choice)
-    {
-        if let Some(choice) = node.choices.iter_mut().find(|c| c.id == choice_id) {
-            f(choice);
-        }
-    }
-}
-
-fn update_node_text<F>(node_id: &str, mut nodes: Signal<Vec<DialogNode>>, mut f: F)
-where
-    F: FnMut(&mut DialogNode) + 'static,
-{
-    if let Some(node) = nodes.write().iter_mut().find(|n| n.id == node_id) {
-        f(node);
-    }
-}
-
-fn finalize_connection(source: &ConnectionSource, target_id: &str, nodes: &mut Vec<DialogNode>) {
-    match source {
-        ConnectionSource::Output { node_id } => {
-            if node_id == target_id {
-                return;
-            }
-            if let Some(node) = nodes.iter_mut().find(|n| n.id == *node_id) {
-                if !node.outputs.iter().any(|existing| existing == target_id) {
-                    node.outputs.push(target_id.to_string());
-                }
-            }
-        }
-        ConnectionSource::Choice { node_id, choice_id } => {
-            if node_id == target_id {
-                return;
-            }
-            if let Some(node) = nodes.iter_mut().find(|n| n.id == *node_id) {
-                if let Some(choice) = node.choices.iter_mut().find(|c| c.id == *choice_id) {
-                    choice.target = Some(target_id.to_string());
-                }
-            }
-        }
     }
 }
 
@@ -851,20 +772,20 @@ fn compute_connection_paths(nodes: &[DialogNode]) -> Vec<ConnectionPath> {
 
         if node.kind == NodeKind::Choice {
             for (index, choice) in node.choices.iter().enumerate() {
-                if let Some(target_id) = &choice.target {
-                    if let Some(target_node) = nodes.iter().find(|n| n.id == *target_id) {
-                        paths.push(ConnectionPath {
-                            start: Point {
-                                x: node.position.x + NODE_WIDTH,
-                                y: node.position.y + 50.0 + 24.0 * index as f32,
-                            },
-                            end: Point {
-                                x: target_node.position.x,
-                                y: target_node.position.y + NODE_HEIGHT * 0.5,
-                            },
-                            color: "#facc15".to_string(),
-                        });
-                    }
+                if let Some(target_id) = &choice.target
+                    && let Some(target_node) = nodes.iter().find(|n| n.id == *target_id)
+                {
+                    paths.push(ConnectionPath {
+                        start: Point {
+                            x: node.position.x + NODE_WIDTH,
+                            y: node.position.y + 50.0 + 24.0 * index as f32,
+                        },
+                        end: Point {
+                            x: target_node.position.x,
+                            y: target_node.position.y + NODE_HEIGHT * 0.5,
+                        },
+                        color: "#facc15".to_string(),
+                    });
                 }
             }
         }
@@ -891,13 +812,6 @@ fn screen_to_world(point: Point, pan: Point, zoom: f32) -> Point {
     }
 }
 
-fn snap_point(point: Point) -> Point {
-    Point {
-        x: (point.x / GRID_SIZE).round() * GRID_SIZE,
-        y: (point.y / GRID_SIZE).round() * GRID_SIZE,
-    }
-}
-
 fn truncate_text(text: &str, max: usize) -> String {
     let single_line = text.replace('\n', " ");
     let char_count = single_line.chars().count();
@@ -915,100 +829,6 @@ fn resolve_title(map: &HashMap<String, String>, id: &str) -> String {
         .unwrap_or_else(|| "Unknown".to_string())
 }
 
-fn sample_dialog() -> Vec<DialogNode> {
-    let mut start = DialogNode::with_id(
-        "Start Node",
-        NodeKind::Start,
-        Point { x: 200.0, y: 80.0 },
-        Some("Narrator".into()),
-        "An adventurer approaches the village elder.".into(),
-    );
-    let mut greet = DialogNode::with_id(
-        "Greeting",
-        NodeKind::Dialog,
-        Point { x: 520.0, y: 60.0 },
-        Some("Elder Mira".into()),
-        "Welcome, traveler. The woods whisper about your arrival.".into(),
-    );
-    let mut choice = DialogNode::with_id(
-        "How to respond",
-        NodeKind::Choice,
-        Point { x: 900.0, y: 40.0 },
-        Some("Player".into()),
-        "How do you respond to Elder Mira?".into(),
-    );
-    choice.choices = vec![
-        ChoiceOption {
-            id: Uuid::new_v4().to_string(),
-            label: "I come in peace.".into(),
-            target: None,
-        },
-        ChoiceOption {
-            id: Uuid::new_v4().to_string(),
-            label: "Tell me about the whispers.".into(),
-            target: None,
-        },
-        ChoiceOption {
-            id: Uuid::new_v4().to_string(),
-            label: "I only seek supplies.".into(),
-            target: None,
-        },
-    ];
-
-    let mut peace = DialogNode::with_id(
-        "Peaceful Reply",
-        NodeKind::Dialog,
-        Point {
-            x: 1250.0,
-            y: -20.0,
-        },
-        Some("Elder Mira".into()),
-        "Then you are welcome to share our fire tonight.".into(),
-    );
-    let mut lore = DialogNode::with_id(
-        "Ask About Whispers",
-        NodeKind::Dialog,
-        Point {
-            x: 1250.0,
-            y: 140.0,
-        },
-        Some("Elder Mira".into()),
-        "They speak of shadows returning to the ruins. We must be ready.".into(),
-    );
-    let mut supplies = DialogNode::with_id(
-        "Request Supplies",
-        NodeKind::Dialog,
-        Point {
-            x: 1250.0,
-            y: 300.0,
-        },
-        Some("Elder Mira".into()),
-        "Take what you need, but bring back news of what you find.".into(),
-    );
-    let end = DialogNode::with_id(
-        "Farewell",
-        NodeKind::End,
-        Point {
-            x: 1560.0,
-            y: 140.0,
-        },
-        None,
-        "The conversation ends and your quest begins.".into(),
-    );
-
-    start.outputs.push(greet.id.clone());
-    greet.outputs.push(choice.id.clone());
-    peace.outputs.push(end.id.clone());
-    lore.outputs.push(end.id.clone());
-    supplies.outputs.push(end.id.clone());
-
-    choice.choices[0].target = Some(peace.id.clone());
-    choice.choices[1].target = Some(lore.id.clone());
-    choice.choices[2].target = Some(supplies.id.clone());
-
-    vec![start, greet, choice, peace, lore, supplies, end]
-}
-
 fn bezier_path(start: Point, end: Point) -> String {
     let mid_x = (start.x + end.x) / 2.0;
     format!(
@@ -1021,87 +841,6 @@ fn bezier_path(start: Point, end: Point) -> String {
     )
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
-struct DialogNode {
-    pub id: String,
-    pub title: String,
-    pub kind: NodeKind,
-    pub position: Point,
-    #[serde(default)]
-    pub speaker: Option<String>,
-    pub text: String,
-    #[serde(default)]
-    pub outputs: Vec<String>,
-    #[serde(default)]
-    pub choices: Vec<ChoiceOption>,
-}
-
-impl DialogNode {
-    fn new(kind: NodeKind, position: Point) -> Self {
-        Self {
-            id: Uuid::new_v4().to_string(),
-            title: format!("{} {}", kind.label(), rand_suffix()),
-            kind,
-            position,
-            speaker: None,
-            text: String::new(),
-            outputs: Vec::new(),
-            choices: if kind == NodeKind::Choice {
-                vec![ChoiceOption::new("Option A"), ChoiceOption::new("Option B")]
-            } else {
-                Vec::new()
-            },
-        }
-    }
-
-    fn with_id(
-        title: impl Into<String>,
-        kind: NodeKind,
-        position: Point,
-        speaker: Option<String>,
-        text: String,
-    ) -> Self {
-        Self {
-            id: Uuid::new_v4().to_string(),
-            title: title.into(),
-            kind,
-            position,
-            speaker,
-            text,
-            outputs: Vec::new(),
-            choices: if kind == NodeKind::Choice {
-                vec![ChoiceOption::new("Option A")]
-            } else {
-                Vec::new()
-            },
-        }
-    }
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize)]
-struct ChoiceOption {
-    pub id: String,
-    pub label: String,
-    #[serde(default)]
-    pub target: Option<String>,
-}
-
-impl ChoiceOption {
-    fn new(label: impl Into<String>) -> Self {
-        Self {
-            id: Uuid::new_v4().to_string(),
-            label: label.into(),
-            target: None,
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, Serialize, Deserialize, Default, PartialEq)]
-struct Point {
-    pub x: f32,
-    pub y: f32,
-}
-
 #[derive(Clone, Debug)]
 struct EditorUiState {
     selected_node: Option<String>,
@@ -1110,7 +849,6 @@ struct EditorUiState {
     connecting: Option<ConnectionSource>,
     pan: Point,
     zoom: f32,
-    last_cursor: Point,
     search_query: String,
     snap_to_grid: bool,
 }
@@ -1124,7 +862,6 @@ impl Default for EditorUiState {
             connecting: None,
             pan: Point { x: 80.0, y: 80.0 },
             zoom: 1.0,
-            last_cursor: Point { x: 0.0, y: 0.0 },
             search_query: String::new(),
             snap_to_grid: false,
         }
@@ -1132,33 +869,9 @@ impl Default for EditorUiState {
 }
 
 #[derive(Clone, Debug)]
-struct DragState {
-    node_id: String,
-    pointer_start: Point,
-    node_start: Point,
-}
-
-#[derive(Clone, Debug)]
 struct PanState {
     pointer_start: Point,
     pan_start: Point,
-}
-
-#[derive(Clone, Debug, PartialEq)]
-enum ConnectionSource {
-    Output { node_id: String },
-    Choice { node_id: String, choice_id: String },
-}
-
-impl ConnectionSource {
-    fn references(&self, node_id: &str) -> bool {
-        match self {
-            ConnectionSource::Output { node_id: source } => source == node_id,
-            ConnectionSource::Choice {
-                node_id: source, ..
-            } => source == node_id,
-        }
-    }
 }
 
 #[derive(Clone, Debug)]
@@ -1168,360 +881,116 @@ struct ConnectionPath {
     color: String,
 }
 
-#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
-enum NodeKind {
-    Start,
-    Dialog,
-    Choice,
-    End,
+const STYLE: &str = include_str!("style.css");
+
+fn step(mut nodes: Signal<Draft>, mut ui: Signal<EditorUiState>, redo: bool) {
+    nodes.write().step(redo);
+    let mut state = ui.write();
+    state.dragging = None;
+    state.panning = None;
+    state.connecting = None;
+    state.selected_node = state
+        .selected_node
+        .take()
+        .filter(|id| nodes.read().nodes().iter().any(|n| &n.id == id));
 }
 
-impl NodeKind {
-    fn color(&self) -> &'static str {
-        match self {
-            NodeKind::Start => "#22c55e",
-            NodeKind::Dialog => "#3b82f6",
-            NodeKind::Choice => "#facc15",
-            NodeKind::End => "#ef4444",
+// Capture before the sidebar stops propagation, including when focus is on the page body.
+fn use_history_keys(nodes: Signal<Draft>, ui: Signal<EditorUiState>, playing: Signal<bool>) {
+    use wasm_bindgen::{JsCast, closure::Closure};
+    let listener = use_hook(move || {
+        let window = web_sys::window()?;
+        let handler = Closure::<dyn FnMut(web_sys::KeyboardEvent)>::new(
+            move |key: web_sys::KeyboardEvent| {
+                if !*playing.peek()
+                    && (key.ctrl_key() || key.meta_key())
+                    && !key.alt_key()
+                    && key.key().eq_ignore_ascii_case("z")
+                {
+                    // Search and unsubmitted JSON have their own native text history.
+                    if key
+                        .target()
+                        .and_then(|t| t.dyn_into::<web_sys::Element>().ok())
+                        .is_some_and(|e| {
+                            e.matches(
+                                "input[type=search], .export-section textarea:not([readonly])",
+                            )
+                            .unwrap_or(false)
+                        })
+                    {
+                        return;
+                    }
+                    key.prevent_default();
+                    step(nodes, ui, key.shift_key());
+                }
+            },
+        );
+        window
+            .add_event_listener_with_callback_and_bool(
+                "keydown",
+                handler.as_ref().unchecked_ref(),
+                true,
+            )
+            .ok()?;
+        Some(std::rc::Rc::new(handler))
+    });
+    dioxus::dioxus_core::use_drop(move || {
+        if let (Some(window), Some(handler)) = (web_sys::window(), listener) {
+            let _ = window.remove_event_listener_with_callback_and_bool(
+                "keydown",
+                handler.as_ref().as_ref().unchecked_ref(),
+                true,
+            );
+        }
+    });
+}
+
+#[component]
+fn Player(nodes: Vec<DialogNode>, on_exit: EventHandler<()>) -> Element {
+    let story = play::Story::new(&nodes);
+    let start = story.start;
+    let mut current = use_signal(|| start);
+    rsx! {
+        div { class: "player",
+            header { class: "app-header",
+                h1 { "Play dialogue" }
+                div { class: "header-actions",
+                    button { class: "secondary", disabled: start.is_none(), onclick: move |_| current.set(start), "Restart" }
+                    button { onclick: move |_| on_exit.call(()), "Back to editor" }
+                }
+            }
+            main {
+                if let Some(i) = *current.read() {
+                    article {
+                        div { class: "node-header",
+                            span { class: "node-kind {nodes[i].kind.class_name()}", "{nodes[i].kind.label()}" }
+                            strong { "{nodes[i].title}" }
+                        }
+                        if let Some(speaker) = &nodes[i].speaker { h2 { "{speaker}" } }
+                        p { "{nodes[i].text}" }
+                        if nodes[i].kind == NodeKind::End {
+                            strong { class: "finish", "End of dialogue" }
+                        } else if story.routes[i].iter().all(|r| r.target.is_none()) {
+                            strong { class: "warning", "Dead end · no valid next step" }
+                        }
+                        for route in &story.routes[i] {
+                            if let Some(target) = route.target {
+                                button { onclick: move |_| current.set(Some(target)), "{route.label}" }
+                            } else {
+                                button { disabled: true, "{route.label} · missing target" }
+                            }
+                        }
+                    }
+                }
+                section { class: "checks",
+                    if story.warnings.is_empty() {
+                        span { class: "finish", "All nodes reachable · no dead ends" }
+                    } else {
+                        h3 { "Dialogue checks ({story.warnings.len()})" }
+                        for issue in &story.warnings { p { class: "warning", "{issue}" } }
+                    }
+                }
+            }
         }
     }
-
-    fn label(&self) -> &'static str {
-        match self {
-            NodeKind::Start => "Start",
-            NodeKind::Dialog => "Dialog",
-            NodeKind::Choice => "Choice",
-            NodeKind::End => "End",
-        }
-    }
-
-    fn class_name(&self) -> &'static str {
-        match self {
-            NodeKind::Start => "start",
-            NodeKind::Dialog => "dialog",
-            NodeKind::Choice => "choice",
-            NodeKind::End => "end",
-        }
-    }
 }
-
-fn rand_suffix() -> u32 {
-    (Uuid::new_v4().as_u128() & 0xffff) as u32
-}
-
-const STYLE: &str = r#"
-:root {
-    font-family: 'Inter', sans-serif;
-    color: #e5e7eb;
-    background-color: #0f172a;
-}
-
-* {
-    box-sizing: border-box;
-}
-
-body, html, .app-shell {
-    margin: 0;
-    height: 100%;
-}
-
-.app-shell {
-    display: flex;
-    flex-direction: column;
-    background: #0f172a;
-    outline: none;
-}
-
-.app-header {
-    display: flex;
-    justify-content: space-between;
-    align-items: center;
-    padding: 0.75rem 1.5rem;
-    background: #111b30;
-    border-bottom: 1px solid #1f2937;
-}
-
-.content {
-    display: flex;
-    flex: 1;
-    overflow: hidden;
-}
-
-.canvas {
-    flex: 1;
-    position: relative;
-    background: #0b1121;
-    background-image:
-        linear-gradient(rgba(255, 255, 255, 0.04) 1px, transparent 1px),
-        linear-gradient(90deg, rgba(255, 255, 255, 0.04) 1px, transparent 1px);
-    background-size: 50px 50px;
-    cursor: grab;
-}
-
-.canvas-inner {
-    position: absolute;
-    top: 0;
-    left: 0;
-    transform-origin: 0 0;
-}
-
-.connection-layer {
-    position: absolute;
-    top: 0;
-    left: 0;
-    pointer-events: none;
-}
-
-.node-card {
-    position: absolute;
-    width: 240px;
-    min-height: 150px;
-    padding: 0.75rem;
-    border-radius: 0.6rem;
-    background: rgba(15, 23, 42, 0.92);
-    border: 1px solid rgba(148, 163, 184, 0.2);
-    box-shadow: 0 10px 40px rgba(0, 0, 0, 0.4);
-    color: #f8fafc;
-    user-select: none;
-}
-
-.node-card:hover {
-    border-color: rgba(255, 255, 255, 0.3);
-}
-
-.node-card.selected {
-    border-color: #f97316;
-    box-shadow: 0 0 0 2px rgba(249, 115, 22, 0.4);
-}
-
-.node-card.connecting {
-    border-color: #fde047;
-    box-shadow: 0 0 0 2px rgba(250, 204, 21, 0.3);
-}
-
-.node-header {
-    display: flex;
-    align-items: baseline;
-    gap: 0.4rem;
-    margin-bottom: 0.25rem;
-}
-
-.node-kind {
-    display: inline-flex;
-    align-items: center;
-    padding: 0.1rem 0.35rem;
-    border-radius: 999px;
-    font-size: 0.75rem;
-    font-weight: 600;
-}
-
-.node-kind.start { background: rgba(34, 197, 94, 0.2); color: #4ade80; }
-.node-kind.dialog { background: rgba(59, 130, 246, 0.2); color: #93c5fd; }
-.node-kind.choice { background: rgba(250, 204, 21, 0.25); color: #fde047; }
-.node-kind.end { background: rgba(239, 68, 68, 0.2); color: #fca5a5; }
-
-.node-speaker {
-    margin: 0;
-    color: #cbd5f5;
-    font-size: 0.85rem;
-}
-
-.node-preview {
-    color: #c7d2fe;
-    font-size: 0.85rem;
-    min-height: 3rem;
-}
-
-.node-actions {
-    display: flex;
-    gap: 0.4rem;
-    margin-top: 0.5rem;
-}
-
-.choice-list {
-    margin-top: 0.5rem;
-    background: rgba(15, 23, 42, 0.4);
-    border-radius: 0.5rem;
-    padding: 0.4rem;
-    display: flex;
-    flex-direction: column;
-    gap: 0.25rem;
-}
-
-.choice-row {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 0.5rem;
-    font-size: 0.75rem;
-}
-
-.choice-target.none {
-    color: #f87171;
-}
-
-.sidebar {
-    width: 360px;
-    background: #111827;
-    border-left: 1px solid #1f2937;
-    padding: 1rem;
-    overflow-y: auto;
-}
-
-.toolbar {
-    display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 0.5rem;
-    margin-bottom: 1rem;
-}
-
-.canvas-controls {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 0.5rem;
-    margin-bottom: 1rem;
-}
-
-.search-panel {
-    display: flex;
-    flex-direction: column;
-    gap: 0.4rem;
-    margin-bottom: 1rem;
-}
-
-.search-panel input {
-    margin-bottom: 0;
-}
-
-.search-results {
-    list-style: none;
-    margin: 0;
-    padding: 0;
-    display: flex;
-    flex-direction: column;
-    gap: 0.2rem;
-}
-
-.search-results li {
-    padding: 0.35rem 0.5rem;
-    border-radius: 0.4rem;
-    background: rgba(148, 163, 184, 0.08);
-    cursor: pointer;
-    font-size: 0.85rem;
-}
-
-.search-results li:hover {
-    background: rgba(147, 197, 253, 0.2);
-}
-
-.search-empty {
-    margin: 0;
-    font-size: 0.8rem;
-    color: #9ca3af;
-}
-
-button {
-    border: none;
-    border-radius: 0.4rem;
-    padding: 0.45rem 0.75rem;
-    font-weight: 600;
-    background: #1d4ed8;
-    color: white;
-    cursor: pointer;
-}
-
-button:hover {
-    background: #2563eb;
-}
-
-button.secondary {
-    background: #475569;
-}
-
-button.secondary:hover {
-    background: #64748b;
-}
-
-button.toggle {
-    background: #1e293b;
-    border: 1px solid #334155;
-}
-
-button.toggle.active {
-    background: #0ea5e9;
-    border-color: #38bdf8;
-}
-
-button.ghost {
-    background: transparent;
-    border: 1px dashed #334155;
-    color: #cbd5f5;
-}
-
-button.ghost:hover {
-    border-color: #f8fafc;
-    color: #f8fafc;
-}
-
-button.danger {
-    background: #dc2626;
-}
-
-button.danger:hover {
-    background: #ef4444;
-}
-
-input, textarea {
-    width: 100%;
-    padding: 0.5rem;
-    border-radius: 0.4rem;
-    border: 1px solid #334155;
-    background: #0f172a;
-    color: #f8fafc;
-    margin-bottom: 0.75rem;
-    font-family: inherit;
-}
-
-.export-section textarea {
-    font-family: 'JetBrains Mono', monospace;
-    font-size: 0.85rem;
-}
-
-.placeholder {
-    color: #94a3b8;
-    font-style: italic;
-}
-
-.header-actions {
-    display: flex;
-    gap: 1rem;
-    color: #94a3b8;
-}
-
-.inspector-actions {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 0.5rem;
-    margin-top: 0.5rem;
-}
-
-.inspector-choice-editor {
-    display: flex;
-    flex-direction: column;
-    gap: 0.5rem;
-    margin-top: 0.75rem;
-    padding: 0.75rem;
-    background: rgba(15, 23, 42, 0.65);
-    border-radius: 0.6rem;
-}
-
-.inspector-choice-editor > button {
-    width: 100%;
-}
-
-.inspector-choice-row {
-    display: flex;
-    flex-direction: column;
-    gap: 0.25rem;
-}
-"#;

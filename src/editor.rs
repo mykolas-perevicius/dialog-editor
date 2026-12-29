@@ -1,0 +1,293 @@
+use crate::model::*;
+use std::collections::{HashSet, VecDeque};
+use uuid::Uuid;
+
+pub const GRID_SIZE: f32 = 50.0;
+
+#[derive(Clone, Debug)]
+pub struct DragState {
+    pub node_id: String,
+    pub pointer_start: Point,
+    pub node_start: Point,
+    pub preview: Point,
+}
+
+impl DragState {
+    pub fn position(&self, cursor: Point, zoom: f32, snap: bool) -> Point {
+        let axis = |start: f32, delta: f32| {
+            let value = start + delta / zoom;
+            if snap {
+                (value / GRID_SIZE).round() * GRID_SIZE
+            } else {
+                value
+            }
+        };
+        Point {
+            x: axis(self.node_start.x, cursor.x - self.pointer_start.x),
+            y: axis(self.node_start.y, cursor.y - self.pointer_start.y),
+        }
+    }
+}
+
+#[derive(Clone, Default, PartialEq, Debug)]
+pub struct Graph(pub Vec<DialogNode>);
+
+impl Graph {
+    pub fn parse(json: &str) -> Result<Self, String> {
+        let nodes: Vec<DialogNode> = serde_json::from_str(json).map_err(|e| e.to_string())?;
+        let mut ids = HashSet::new();
+        for n in &nodes {
+            let mut choices = HashSet::new();
+            if !ids.insert(&n.id) || n.choices.iter().any(|c| !choices.insert(&c.id)) {
+                return Err("Duplicate node or option ID".into());
+            }
+            if !n.position.x.is_finite() || !n.position.y.is_finite() {
+                return Err("Invalid node position".into());
+            }
+        }
+        Ok(Self(nodes))
+    }
+
+    pub fn add(&mut self, kind: NodeKind) {
+        let count = self.0.len() as f32;
+        self.0.push(DialogNode::new(
+            kind,
+            Point {
+                x: 200. + count * 40.,
+                y: 120. + count * 30.,
+            },
+        ));
+    }
+
+    pub fn update(&mut self, id: &str, change: impl FnOnce(&mut DialogNode)) {
+        if let Some(node) = self.0.iter_mut().find(|n| n.id == id) {
+            change(node);
+        }
+    }
+
+    pub fn add_choice(&mut self, id: &str) {
+        self.update(id, |n| {
+            if n.kind == NodeKind::Choice {
+                n.choices.push(ChoiceOption::new("New option"));
+            }
+        });
+    }
+
+    pub fn remove_choice(&mut self, id: &str, option: &str) {
+        self.update(id, |n| n.choices.retain(|c| c.id != option));
+    }
+
+    pub fn label(&mut self, id: &str, option: &str, text: String) {
+        self.update(id, |n| {
+            if let Some(c) = n.choices.iter_mut().find(|c| c.id == option) {
+                c.label = text;
+            }
+        });
+    }
+
+    pub fn delete(&mut self, id: &str) {
+        let list = &mut self.0;
+        list.retain(|n| n.id != id);
+        for node in list.iter_mut() {
+            node.outputs.retain(|target| target != id);
+            for choice in &mut node.choices {
+                if choice.target.as_deref() == Some(id) {
+                    choice.target = None;
+                }
+            }
+        }
+    }
+    pub fn duplicate(&mut self, id: &str) -> Option<DialogNode> {
+        let mut clone = self.0.iter().find(|n| n.id == id)?.clone();
+        clone.id = Uuid::new_v4().to_string();
+        clone.title = format!("{} Copy", clone.title);
+        clone.position.x += 80.0;
+        clone.position.y += 60.0;
+        for choice in &mut clone.choices {
+            choice.id = Uuid::new_v4().to_string();
+        }
+        self.0.push(clone.clone());
+        Some(clone)
+    }
+
+    pub fn connect(&mut self, source: &ConnectionSource, target: &str) {
+        if source.references(target) || !self.0.iter().any(|n| n.id == target) {
+            return;
+        }
+        match source {
+            ConnectionSource::Output { node_id } => self.update(node_id, |n| {
+                if matches!(n.kind, NodeKind::Start | NodeKind::Dialog)
+                    && !n.outputs.iter().any(|id| id == target)
+                {
+                    n.outputs.push(target.into());
+                }
+            }),
+            ConnectionSource::Choice { node_id, choice_id } => self.update(node_id, |n| {
+                if let Some(c) = n.choices.iter_mut().find(|c| c.id == *choice_id) {
+                    c.target = Some(target.into());
+                }
+            }),
+        }
+    }
+}
+
+const LIMIT: usize = 100;
+
+#[derive(Default)]
+pub struct History {
+    pub current: Graph,
+    past: VecDeque<Graph>,
+    future: Vec<Graph>,
+}
+
+impl History {
+    pub fn new(current: Graph) -> Self {
+        Self {
+            current,
+            ..Self::default()
+        }
+    }
+    pub fn can_undo(&self) -> bool {
+        !self.past.is_empty()
+    }
+    pub fn can_redo(&self) -> bool {
+        !self.future.is_empty()
+    }
+
+    pub fn edit<T>(&mut self, change: impl FnOnce(&mut Graph) -> T) -> (T, bool) {
+        let before = self.current.clone();
+        let result = change(&mut self.current);
+        let changed = before != self.current;
+        if changed {
+            if self.past.len() == LIMIT {
+                self.past.pop_front();
+            }
+            self.past.push_back(before);
+            self.future.clear();
+        }
+        (result, changed)
+    }
+
+    pub fn step(&mut self, redo: bool) -> bool {
+        if redo {
+            let Some(next) = self.future.pop() else {
+                return false;
+            };
+            self.past
+                .push_back(std::mem::replace(&mut self.current, next));
+        } else {
+            let Some(prev) = self.past.pop_back() else {
+                return false;
+            };
+            self.future.push(std::mem::replace(&mut self.current, prev));
+        }
+        true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn drag_uses_world_coordinates_before_snapping() {
+        let drag = DragState {
+            node_id: "a".into(),
+            pointer_start: Point { x: 20., y: 20. },
+            node_start: Point { x: 10., y: 0. },
+            preview: Point::default(),
+        };
+        let cursor = Point { x: 90., y: -60. };
+        assert_eq!(drag.position(cursor, 2., false), Point { x: 45., y: -40. });
+        assert_eq!(drag.position(cursor, 2., true), Point { x: 50., y: -50. });
+    }
+
+    fn round_trip(h: &mut History, change: impl FnOnce(&mut Graph)) {
+        let before = h.current.clone();
+        assert!(h.edit(change).1);
+        let after = h.current.clone();
+        assert!(h.step(false));
+        assert_eq!(h.current, before);
+        assert!(h.step(true));
+        assert_eq!(h.current, after);
+    }
+
+    #[test]
+    fn every_graph_edit_round_trips() {
+        let mut h = History::default();
+        round_trip(&mut h, |g| g.add(NodeKind::Choice));
+        let id = h.current.0[0].id.clone();
+        round_trip(&mut h, |g| g.update(&id, |n| n.title = "A question".into()));
+        round_trip(&mut h, |g| {
+            g.update(&id, |n| n.speaker = Some("Conductor".into()))
+        });
+        round_trip(&mut h, |g| g.update(&id, |n| n.text = "Tickets?".into()));
+        round_trip(&mut h, |g| g.update(&id, |n| n.position.x = -90.0));
+        round_trip(&mut h, |g| g.add_choice(&id));
+        let option = h.current.0[0].choices[2].id.clone();
+        round_trip(&mut h, |g| g.label(&id, &option, "Here.".into()));
+        round_trip(&mut h, |g| {
+            g.duplicate(&id);
+        });
+        let copy = h.current.0[1].clone();
+        assert_ne!(copy.choices[2].id, option);
+        let source = ConnectionSource::Choice {
+            node_id: id.clone(),
+            choice_id: option.clone(),
+        };
+        round_trip(&mut h, |g| g.connect(&source, &copy.id));
+        round_trip(&mut h, |g| g.add(NodeKind::End));
+        let end = h.current.0[2].id.clone();
+        round_trip(&mut h, |g| g.connect(&source, &end));
+        round_trip(&mut h, |g| g.remove_choice(&id, &option));
+        round_trip(&mut h, |g| *g = Graph(sample_dialog()));
+        round_trip(&mut h, |g| *g = Graph::default());
+    }
+
+    #[test]
+    fn deletion_restores_all_incoming_links_in_one_step() {
+        let mut h = History::new(Graph(sample_dialog()));
+        let target = h.current.0[3].id.clone();
+        let source = ConnectionSource::Output {
+            node_id: h.current.0[0].id.clone(),
+        };
+        round_trip(&mut h, |g| g.connect(&source, &target));
+        assert!(!h.edit(|g| g.connect(&source, &target)).1);
+        round_trip(&mut h, |g| g.delete(&target));
+        assert!(!h.current.0[0].outputs.contains(&target));
+        assert!(h.current.0[2].choices[0].target.is_none());
+    }
+
+    #[test]
+    fn no_ops_keep_redo_but_new_edits_branch_and_history_is_bounded() {
+        let mut h = History::default();
+        assert!(!h.step(false));
+        h.edit(|g| g.add(NodeKind::Start));
+        h.step(false);
+        h.edit(|g| g.delete("missing"));
+        assert!(h.can_redo());
+        h.edit(|g| g.add(NodeKind::Dialog));
+        assert!(!h.can_redo());
+        for i in 0..LIMIT {
+            h.edit(|g| g.0[0].text = i.to_string());
+        }
+        for _ in 0..LIMIT {
+            assert!(h.step(false));
+        }
+        assert!(!h.can_undo());
+    }
+
+    #[test]
+    fn legacy_arrays_load_without_optional_fields() {
+        let json =
+            r#"[{"id":"a","title":"Hi","kind":"Start","text":"Hello","position":{"x":0,"y":0}}]"#;
+        let graph = Graph::parse(json).unwrap();
+        assert_eq!(graph.0[0].speaker, None);
+        let encoded = serde_json::to_string(&graph.0).unwrap();
+        assert_eq!(Graph::parse(&encoded).unwrap(), graph);
+        assert!(Graph::parse("{}").is_err());
+        assert!(
+            Graph::parse(&serde_json::to_string(&vec![&graph.0[0], &graph.0[0]]).unwrap()).is_err()
+        );
+    }
+}

@@ -20,8 +20,8 @@ The web server prints a `127.0.0.1` URL; leave the process running in a dedicate
 
 | Task | Notes |
 | --- | --- |
-| Update styling | Edit `STYLE` constant in `src/main.rs`. |
-| Mutate graph behavior | Helper fns after `App` (`add_node`, `duplicate_node`, `focus_on_node`, etc.). |
+| Update styling | Edit `src/style.css`. |
+| Mutate graph behavior | See `src/editor.rs` for edits and history, and `src/play.rs` for traversal. |
 | Add docs | Place new markdown files under `docs/`. |
 | Capture logs | Drop text into `logs/` (git-tracked directory). |
 

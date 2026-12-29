@@ -11,10 +11,21 @@ Visual node-based dialog authoring built with [Dioxus 0.7](https://dioxuslabs.co
 - **Data IO** – Serialize/deserialize to JSON (compatible with `DialogNode`/`ChoiceOption`) for painless engine integration.
 - **Sample storyline** – Ships with an RPG-style branching conversation to showcase all node types immediately.
 
+## Writing and recovery
+
+The header shows the save status. Each graph edit immediately saves one draft in local storage for this browser and site. Reloading restores the graph, including an empty canvas. **Start fresh** asks for confirmation and replaces the draft with a blank canvas. Copy **Export JSON** for a separate backup before clearing browser data, switching devices, or changing sites.
+
+**Undo** and **Redo** cover the last 100 edits in this tab, including individual text inputs, completed drags, connections, imports and resets. Reloading clears history. A new edit clears redo. Search, selection, pan, zoom and Play leave the graph alone.
+
+If storage is full or unavailable, keep the tab open and copy **Export JSON**. If another tab has written a different draft, the next save pauses to avoid overwriting it. An unreadable draft is preserved until you confirm **Start fresh**.
+
+**Play** begins at the first Start in JSON order. Continue through dialogue, choose a response, or pick a destination when there are several outputs. End finishes the run. The checks list missing targets, nodes unreachable from Start, and paths with no way to End. Use **Restart** to try another branch or **Back to editor** to resume writing.
+
 ## Controls Cheat Sheet
 
 | Capability | How |
 | --- | --- |
+| Undo / redo | Ctrl+Z / Ctrl+Shift+Z (also Command on Mac) |
 | Drag node | Left-drag a node card |
 | Pan canvas | Middle-click drag (or hold mouse wheel) |
 | Zoom | Scroll wheel |
@@ -29,7 +40,7 @@ Visual node-based dialog authoring built with [Dioxus 0.7](https://dioxuslabs.co
 | Toggle snap-to-grid | Press `Shift+G` |
 | Delete selected | Press `Delete`/`Backspace` |
 
-> Keyboard shortcuts work when the canvas (or any non-input area) has focus. Click the canvas background once if the browser focus is still inside a text box.
+> Undo and redo also work in inspector fields. Canvas shortcuts work when the canvas (or any non-input area) has focus. Click the canvas background once if the browser focus is still inside a text box.
 
 ## Quick Preview
 
@@ -46,14 +57,16 @@ Visit the printed `http://127.0.0.1:PORT` URL and start dragging nodes around. P
 
 > **Heads-up:** `dx` 0.7 expects a Dioxus 0.7 project. This repo is already aligned—if you ever see the compatibility warning, ensure the CLI is up to date.
 
-> **Blank screen?** Make sure you are serving the `public/index.html` that ships with this repo; it includes the required `<script type="module">` loader for `wasm/dialog-editor.js`.
+Dioxus injects the loader into the root `index.html` template. Serve the generated web directory so the script and WebAssembly paths match the build.
 
 ## Repository Map
 
 | Path | Description |
 | --- | --- |
-| `src/main.rs` | All UI/state logic (canvas, sidebar, signals, serialization helpers). |
-| `public/index.html` | Minimal shell mounted by `dx`. |
+| `src/main.rs`, `src/style.css` | Editor and player UI. |
+| `src/model.rs`, `src/editor.rs` | JSON types, sample graph, editing and history. |
+| `src/draft.rs`, `src/play.rs` | Browser persistence and dialogue traversal. |
+| `index.html` | Page template for Dioxus. |
 | `Dioxus.toml` | DX launch/build configuration. |
 | `logs/latest-build.log` | Capture of the most recent `dx build --platform web` run for diagnostics. |
 | `docs/` | Architecture notes, hand-off instructions, and supplementary guides. |
@@ -75,6 +88,10 @@ struct DialogNode {
 ```
 
 The exported JSON mirrors this structure, making it trivial to bridge into Unity, Godot, Bevy, or custom pipelines. Choice nodes store their branch targets directly; regular nodes use `outputs` for linear chaining.
+
+## Tests
+
+Run `cargo test --locked` for graph and playback tests. With Python Playwright and Chromium installed, run `EDITOR_URL=http://127.0.0.1:8080 python tests/browser.py` against the served build. Replace the URL with the one printed by your server. The test uses an isolated browser context. Set `SCREENSHOTS` to an existing directory to capture the editor, choices and warnings.
 
 ## Development Workflow
 
