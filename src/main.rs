@@ -44,16 +44,16 @@ fn App() -> Element {
             Player { nodes: snapshot_nodes, on_exit: move |_| playing.set(false) }
         };
     }
-    if let Some(drag) = &ui.read().dragging
-        && let Some(node) = snapshot_nodes.iter_mut().find(|n| n.id == drag.node_id)
-    {
-        node.position = drag.preview;
+    let snapshot_ui = ui.read().clone();
+    if let Some(drag) = &snapshot_ui.dragging {
+        drag.translate(&mut snapshot_nodes, &snapshot_ui.selection);
     }
+    let count = snapshot_ui.selection.len();
+    let multi = snapshot_ui.multi;
     let can_undo = nodes.read().history.can_undo();
     let can_redo = nodes.read().history.can_redo();
     let status = nodes.read().status;
-    let snapshot_ui = ui.read().clone();
-    let selected_id = snapshot_ui.selected_node.clone();
+    let selected_id = snapshot_ui.selection.last().cloned();
     let connecting_snapshot = snapshot_ui.connecting.clone();
     let import_value = import_buffer.read().clone();
     let title_lookup: HashMap<String, String> = snapshot_nodes
@@ -83,12 +83,14 @@ fn App() -> Element {
         .as_ref()
         .and_then(|selected| snapshot_nodes.iter().find(|n| &n.id == selected))
         .cloned();
-    let inspector_panel = if let Some(node) = inspector_node.clone() {
+    let inspector_panel = if count > 1 {
+        rsx! {p {class:"placeholder","Drag any selected card to move all {count}."}}
+    } else if let Some(node) = inspector_node.clone() {
         let node_id = node.id.clone();
         let title_node_id = node_id.clone();
         let speaker_node_id = node_id.clone();
         let text_node_id = node_id.clone();
-        let delete_node_id = node_id.clone();
+
         rsx! {
             div { class: "inspector",
                 h3 { "Node Properties" }
@@ -175,12 +177,12 @@ fn App() -> Element {
                         "Focus Node"
                     }
                     button {
-                        onclick: move |_| duplicate_node(&node_id, nodes, ui),
+                        onclick: move |_| duplicate_selection(nodes, ui),
                         "Duplicate"
                     }
                     button {
                         class: "danger",
-                        onclick: move |_| delete_node(&delete_node_id, nodes, ui),
+                        onclick: move |_| delete_selection(nodes, ui),
                         "Delete"
                     }
                 }
@@ -237,9 +239,13 @@ fn App() -> Element {
             if let Some(drag) = state.dragging.take()
                 && drag.preview != drag.node_start
             {
+                state.moved = true;
+                if !state.selection.contains(&drag.node_id) {
+                    state.selection = vec![drag.node_id.clone()];
+                }
                 nodes
                     .write()
-                    .edit(|g| g.update(&drag.node_id, |n| n.position = drag.preview));
+                    .edit(|g| drag.translate(&mut g.0, &state.selection));
             }
             state.panning = None;
         }
@@ -274,7 +280,7 @@ fn App() -> Element {
             if state.connecting.is_some() {
                 state.connecting = None;
             } else {
-                state.selected_node = None;
+                state.selection.clear();
             }
         }
     };
@@ -286,11 +292,8 @@ fn App() -> Element {
             let mut handled = false;
             match evt.key() {
                 Key::Delete | Key::Backspace => {
-                    if let Some(selected) = {
-                        let state = ui_signal.read();
-                        state.selected_node.clone()
-                    } {
-                        delete_node(&selected, nodes_signal, ui_signal);
+                    if !ui_signal.read().selection.is_empty() {
+                        delete_selection(nodes_signal, ui_signal);
                         handled = true;
                     }
                 }
@@ -304,18 +307,15 @@ fn App() -> Element {
                                 frame_all_nodes(nodes_signal, ui_signal);
                             } else if let Some(selected) = {
                                 let state = ui_signal.read();
-                                state.selected_node.clone()
+                                state.selection.last().cloned()
                             } {
                                 focus_on_node_by_id(&selected, nodes_signal, ui_signal);
                             }
                             handled = true;
                         }
                         "d" if shift => {
-                            if let Some(selected) = {
-                                let state = ui_signal.read();
-                                state.selected_node.clone()
-                            } {
-                                duplicate_node(&selected, nodes_signal, ui_signal);
+                            if !ui_signal.read().selection.is_empty() {
+                                duplicate_selection(nodes_signal, ui_signal);
                                 handled = true;
                             }
                         }
@@ -421,11 +421,9 @@ fn App() -> Element {
                         {
                             snapshot_nodes.iter().map(|node_ref| {
                                 let node = node_ref.clone();
-                                let selected_id_current = selected_id.clone();
+
                                 let connecting_state = connecting_snapshot.clone();
-                                let is_selected = selected_id_current
-                                    .as_ref()
-                                    .is_some_and(|id| id == &node.id);
+                                let is_selected = snapshot_ui.selection.contains(&node.id);
                                 let is_connecting_source = match &connecting_state {
                                     Some(ConnectionSource::Output { node_id }) => node_id == &node.id,
                                     Some(ConnectionSource::Choice { node_id, .. }) => node_id == &node.id,
@@ -460,11 +458,17 @@ fn App() -> Element {
                                                 let mut state = ui_signal.write();
                                                 if let Some(source) = state.connecting.clone() {
                                                     state.connecting = None;
-                                                    state.selected_node = Some(node_id.clone());
+                                                    state.selection = vec![node_id.clone()];
                                                     drop(state);
                                                     nodes_signal.write().edit(|g| g.connect(&source, &node_id));
+                                                } else if state.moved {
+                                                    state.moved=false;
+                                                } else if state.multi || evt.modifiers().intersects(Modifiers::SHIFT|Modifiers::CONTROL|Modifiers::META) {
+                                                    if let Some(i)=state.selection.iter().position(|id|id==&node_id) {
+                                                        state.selection.remove(i);
+                                                    } else { state.selection.push(node_id.clone()); }
                                                 } else {
-                                                    state.selected_node = Some(node_id.clone());
+                                                    state.selection = vec![node_id.clone()];
                                                 }
                                             }
                                         },
@@ -478,6 +482,7 @@ fn App() -> Element {
                                                 if button == Some(MouseButton::Primary) {
                                                     let mut state = ui_signal.write();
                                                     last_cursor.set(cursor);
+                                                    state.moved=false;
                                                     state.dragging = Some(DragState {
                                                         node_id: node_id.clone(),
                                                         pointer_start: cursor,
@@ -571,6 +576,15 @@ fn App() -> Element {
                 div { class: "sidebar",
                     // Keep canvas shortcuts from handling text edits in the inspector.
                     onkeydown: move |evt: KeyboardEvent| evt.stop_propagation(),
+                    div { class:"selection-tools",
+                        button {class:"toggle", aria_pressed:multi, onclick:move |_|ui.write().multi=!multi,
+                            if multi {"Selecting · {count}"} else {"Multi-select"}
+                        }
+                        if count>1 {
+                            button {onclick: move |_|duplicate_selection(nodes,ui),"Copy {count}"}
+                            button {class:"danger",onclick:move |_|delete_selection(nodes,ui),"Delete {count}"}
+                        }
+                    }
                     h2 { "Controls" }
                     div { class: "toolbar",
                         button { onclick: move |_| nodes.write().edit(|g| g.add(NodeKind::Start)), "Start" }
@@ -622,7 +636,7 @@ fn App() -> Element {
                                                 onclick: move |_| {
                                                     {
                                                         let mut state = ui.write();
-                                                        state.selected_node = Some(node_id.clone());
+                                                        state.selection = vec![node_id.clone()];
                                                     }
                                                     focus_on_node_by_id(&node_id, nodes, ui);
                                                 },
@@ -659,7 +673,7 @@ fn App() -> Element {
                                             nodes.write().edit(|g| *g = parsed);
                                             import_error.set(String::new());
                                             let mut state = ui.write();
-                                            state.selected_node = None;
+                                            state.selection.clear();
                                             state.connecting = None;
                                             import_buffer.set(String::new());
                                         }
@@ -676,30 +690,20 @@ fn App() -> Element {
     }
 }
 
-fn delete_node(id: &str, mut nodes: Signal<Draft>, mut ui: Signal<EditorUiState>) {
-    nodes.write().edit(|graph| graph.delete(id));
+fn delete_selection(mut nodes: Signal<Draft>, mut ui: Signal<EditorUiState>) {
     let mut state = ui.write();
-    if state.selected_node.as_deref() == Some(id) {
-        state.selected_node = None;
-    }
-    if state
-        .connecting
-        .as_ref()
-        .is_some_and(|source| source.references(id))
-    {
-        state.connecting = None;
-    }
+    nodes.write().edit(|g| g.delete(&state.selection));
+    state.selection.clear();
+    state.connecting = None;
 }
 
-fn duplicate_node(node_id: &str, mut nodes: Signal<Draft>, mut ui: Signal<EditorUiState>) {
-    let clone = nodes.write().edit(|graph| graph.duplicate(node_id));
-    if let Some(clone) = clone {
-        {
-            let mut state = ui.write();
-            state.selected_node = Some(clone.id.clone());
-        }
-        focus_on_node(&clone, ui);
+fn duplicate_selection(mut nodes: Signal<Draft>, mut ui: Signal<EditorUiState>) {
+    let ids = ui.read().selection.clone();
+    let copies = nodes.write().edit(|g| g.duplicate(&ids));
+    if copies.len() == 1 {
+        focus_on_node_by_id(&copies[0], nodes, ui);
     }
+    ui.write().selection = copies;
 }
 
 fn frame_all_nodes(nodes: Signal<Draft>, mut ui: Signal<EditorUiState>) {
@@ -853,7 +857,9 @@ fn bezier_path(start: Point, end: Point) -> String {
 
 #[derive(Clone, Debug)]
 struct EditorUiState {
-    selected_node: Option<String>,
+    selection: Vec<String>,
+    multi: bool,
+    moved: bool,
     dragging: Option<DragState>,
     panning: Option<PanState>,
     connecting: Option<ConnectionSource>,
@@ -866,7 +872,9 @@ struct EditorUiState {
 impl Default for EditorUiState {
     fn default() -> Self {
         Self {
-            selected_node: None,
+            selection: vec![],
+            multi: false,
+            moved: false,
             dragging: None,
             panning: None,
             connecting: None,
@@ -899,10 +907,9 @@ fn step(mut nodes: Signal<Draft>, mut ui: Signal<EditorUiState>, redo: bool) {
     state.dragging = None;
     state.panning = None;
     state.connecting = None;
-    state.selected_node = state
-        .selected_node
-        .take()
-        .filter(|id| nodes.read().nodes().iter().any(|n| &n.id == id));
+    state
+        .selection
+        .retain(|id| nodes.read().nodes().iter().any(|n| &n.id == id));
 }
 
 // Capture before the sidebar stops propagation, including when focus is on the page body.

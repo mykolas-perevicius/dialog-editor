@@ -1,5 +1,5 @@
 use crate::model::*;
-use std::collections::{HashSet, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use uuid::Uuid;
 
 pub const GRID_SIZE: f32 = 50.0;
@@ -13,6 +13,16 @@ pub struct DragState {
 }
 
 impl DragState {
+    pub fn translate(&self, nodes: &mut [DialogNode], selection: &[String]) {
+        let group = selection.contains(&self.node_id);
+        for node in nodes {
+            if node.id == self.node_id || (group && selection.contains(&node.id)) {
+                node.position.x += self.preview.x - self.node_start.x;
+                node.position.y += self.preview.y - self.node_start.y;
+            }
+        }
+    }
+
     pub fn position(&self, cursor: Point, zoom: f32, snap: bool) -> Point {
         let axis = |start: f32, delta: f32| {
             let value = start + delta / zoom;
@@ -97,34 +107,55 @@ impl Graph {
         });
     }
 
-    pub fn delete(&mut self, id: &str) {
-        let list = &mut self.0;
-        let vars = list.first_mut().map(|n| std::mem::take(&mut n.variables));
-        list.retain(|n| n.id != id);
-        if let (Some(first), Some(vars)) = (list.first_mut(), vars) {
+    pub fn delete(&mut self, ids: &[String]) {
+        let vars = self.0.first_mut().map(|n| std::mem::take(&mut n.variables));
+        self.0.retain(|n| !ids.contains(&n.id));
+        if let (Some(first), Some(vars)) = (self.0.first_mut(), vars) {
             first.variables = vars;
         }
-        for node in list.iter_mut() {
-            node.outputs.retain(|target| target != id);
-            for choice in &mut node.choices {
-                if choice.target.as_deref() == Some(id) {
-                    choice.target = None;
+        for n in &mut self.0 {
+            n.outputs.retain(|id| !ids.contains(id));
+            for c in &mut n.choices {
+                if c.target.as_ref().is_some_and(|id| ids.contains(id)) {
+                    c.target = None;
                 }
             }
         }
     }
-    pub fn duplicate(&mut self, id: &str) -> Option<DialogNode> {
-        let mut clone = self.0.iter().find(|n| n.id == id)?.clone();
-        clone.variables.clear();
-        clone.id = Uuid::new_v4().to_string();
-        clone.title = format!("{} Copy", clone.title);
-        clone.position.x += 80.0;
-        clone.position.y += 60.0;
-        for choice in &mut clone.choices {
-            choice.id = Uuid::new_v4().to_string();
+
+    pub fn duplicate(&mut self, ids: &[String]) -> Vec<String> {
+        let map: HashMap<_, _> = ids
+            .iter()
+            .map(|id| (id.clone(), Uuid::new_v4().to_string()))
+            .collect();
+        let mut copies = Vec::new();
+        for node in &self.0 {
+            let Some(id) = map.get(&node.id) else {
+                continue;
+            };
+            let mut copy = node.clone();
+            copy.id = id.clone();
+            copy.variables.clear();
+            copy.title.push_str(" Copy");
+            copy.position.x += 80.;
+            copy.position.y += 60.;
+            for choice in &mut copy.choices {
+                choice.id = Uuid::new_v4().to_string();
+            }
+            for target in copy
+                .outputs
+                .iter_mut()
+                .chain(copy.choices.iter_mut().filter_map(|c| c.target.as_mut()))
+            {
+                if let Some(new) = map.get(target) {
+                    *target = new.clone();
+                }
+            }
+            copies.push(copy);
         }
-        self.0.push(clone.clone());
-        Some(clone)
+        let selected = copies.iter().map(|n| n.id.clone()).collect();
+        self.0.extend(copies);
+        selected
     }
 
     pub fn connect(&mut self, source: &ConnectionSource, target: &str) {
@@ -219,6 +250,37 @@ mod tests {
         assert_eq!(drag.position(cursor, 2., true), Point { x: 50., y: -50. });
     }
 
+    #[test]
+    fn group_operations_are_atomic_and_remap_internal_links() {
+        let mut h = History::new(Graph(sample_dialog()));
+        let ids = h.current.0[1..4]
+            .iter()
+            .map(|n| n.id.clone())
+            .collect::<Vec<_>>();
+        let original = h.current.clone();
+        let drag = DragState {
+            node_id: ids[0].clone(),
+            node_start: Point::default(),
+            pointer_start: Point::default(),
+            preview: Point { x: 25., y: 40. },
+        };
+        round_trip(&mut h, |g| drag.translate(&mut g.0, &ids));
+        assert_eq!(h.current.0[0], original.0[0]);
+        for i in 1..4 {
+            assert_eq!(h.current.0[i].position.x, original.0[i].position.x + 25.);
+        }
+        round_trip(&mut h, |g| {
+            g.duplicate(&ids);
+        });
+        let list = &h.current.0;
+        assert_eq!(list[7].outputs[0], list[8].id);
+        assert_eq!(list[8].choices[0].target.as_ref(), Some(&list[9].id));
+        assert_eq!(list[8].choices[1].target, list[2].choices[1].target);
+        round_trip(&mut h, |g| g.delete(&ids));
+        assert!(h.current.0[0].outputs.is_empty());
+        assert_eq!(h.current.0.len(), 7);
+    }
+
     fn round_trip(h: &mut History, change: impl FnOnce(&mut Graph)) {
         let before = h.current.clone();
         assert!(h.edit(change).1);
@@ -244,7 +306,7 @@ mod tests {
         let option = h.current.0[0].choices[2].id.clone();
         round_trip(&mut h, |g| g.label(&id, &option, "Here.".into()));
         round_trip(&mut h, |g| {
-            g.duplicate(&id);
+            g.duplicate(std::slice::from_ref(&id));
         });
         let copy = h.current.0[1].clone();
         assert_ne!(copy.choices[2].id, option);
@@ -270,7 +332,7 @@ mod tests {
         };
         round_trip(&mut h, |g| g.connect(&source, &target));
         assert!(!h.edit(|g| g.connect(&source, &target)).1);
-        round_trip(&mut h, |g| g.delete(&target));
+        round_trip(&mut h, |g| g.delete(std::slice::from_ref(&target)));
         assert!(!h.current.0[0].outputs.contains(&target));
         assert!(h.current.0[2].choices[0].target.is_none());
     }
@@ -281,7 +343,7 @@ mod tests {
         assert!(!h.step(false));
         h.edit(|g| g.add(NodeKind::Start));
         h.step(false);
-        h.edit(|g| g.delete("missing"));
+        h.edit(|g| g.delete(&["missing".into()]));
         assert!(h.can_redo());
         h.edit(|g| g.add(NodeKind::Dialog));
         assert!(!h.can_redo());

@@ -342,3 +342,6 @@ summary { font-weight: 600; cursor: pointer; }
 .var-row input { min-width: 0; margin: 0; }
 .live-values { flex-wrap: wrap; margin-bottom: 1rem; }
 .live-values span { color: #8be8cc; background: #0d3439; padding: .5rem .85rem; border: 1px solid #20605d; border-radius: 2rem; font: 600 .9rem monospace; }
+.selection-tools { display: flex; align-items: center; gap: .4rem; }
+.selection-tools button[aria-pressed=true] { background: #115e59; border-color: #5eead4; }
+.twee li { font-size: .88rem; overflow-wrap: anywhere; margin: .6rem 0; }
