@@ -1,0 +1,66 @@
+name: Editor checks
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: |
+          rustup update stable --no-self-update
+          rustup default stable
+          rustup target add wasm32-unknown-unknown
+          rustup component add rustfmt clippy
+          curl -fsSL https://github.com/DioxusLabs/dioxus/releases/download/v0.7.1/dx-x86_64-unknown-linux-gnu.tar.gz | tar xz -C "$HOME/.cargo/bin" dx
+      - run: |
+          python3 tests/hygiene.py
+          cargo fmt --check
+          dx fmt --check
+          cargo clippy --locked --all-targets -- -D warnings
+          cargo clippy --locked --target wasm32-unknown-unknown -- -D warnings
+          cargo test --locked
+          dx build --platform web --release
+      - uses: actions/upload-artifact@v4
+        with:
+          name: editor
+          path: target/dx/dialog-editor/release/web/public/
+          if-no-files-found: error
+  browser:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        engine: [chromium, webkit, firefox]
+    env:
+      ENGINE: ${{ matrix.engine }}
+      EDITOR_URL: http://127.0.0.1:4185
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: editor
+          path: web
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: |
+          python -m pip install playwright==1.62.0
+          python -m playwright install --with-deps "$ENGINE"
+      - name: Run all touch suites at 402 × 874
+        run: |
+          python -m http.server 4185 --bind 127.0.0.1 --directory web >/dev/null 2>&1 &
+          curl -fsS --retry-connrefused --retry 5 "$EDITOR_URL" >/dev/null
+          failed=0
+          for suite in browser recovery story evening studio benchmark; do
+            echo "::group::$suite"
+            python "tests/$suite.py" || failed=1
+            echo "::endgroup::"
+          done
+          exit "$failed"
