@@ -11,3 +11,8 @@ if ENGINE != "firefox":
 def launch(pw):
     path = os.getenv("CHROMIUM_PATH") if ENGINE == "chromium" else None
     return getattr(pw, ENGINE).launch(headless=True, executable_path=path)
+
+
+def open_editor(page):
+    page.goto(URL)
+    page.get_by_role("button", name="Explore editor").tap(timeout=10000)

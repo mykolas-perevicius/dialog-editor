@@ -413,3 +413,42 @@ button.share:hover { background:#13776b; }
     .choice-row button { min-width:58px; }
     .sidebar > .selection-tools { z-index:3; }
 }
+.library { min-height:100dvh; padding:clamp(1.2rem,6vw,6rem) 5vw; background:radial-gradient(ellipse at 35% 0,#26394d,#101a2a 60%); }
+.shelf { max-width:1080px; margin:auto; }
+.shelf small { font-size:.75rem; letter-spacing:.17em; color:#9adacb; font-weight:bold; text-transform:uppercase; }
+.shelf h1,.shelf h2,.report h2 { font:normal clamp(2.3rem,5vw,4.7rem)/1.1 Georgia,serif; color:#fff5dd; margin:1.2rem 0 .75rem; }
+.shelf p,.report p { color:#beccda; line-height:1.55; font-weight:400; }
+.books { display:grid; grid-template-columns:repeat(3,1fr); gap:1.25rem; margin:2rem 0; }
+button.book { background:#172639; padding:0; text-align:left; border:1px solid #39495b; border-radius:1rem; overflow:hidden; display:flex; flex-direction:column; }
+button.book:hover { border-color:#9adacb; background:#1c3148; }
+.book svg { width:100%; background:linear-gradient(130deg,#50878c,#a8c8b0); }
+.book:nth-child(2) svg {background:linear-gradient(150deg,#ae6047,#f1c380)}
+.book:nth-child(3) svg {background:linear-gradient(120deg,#a9778a,#f9b492)}
+.book div { padding:1.35rem; flex:1; display:flex; flex-direction:column; }
+.book h2,.report h2 { font-size:1.7rem; margin:.7rem 0 0; }
+.book p { font-size:1rem; margin:.65rem 0 1.6rem; }
+.book strong { margin-top:auto; font-size:.93rem; color:#a7ead6; }
+.shelf-actions,.studio-tools { display:flex; gap:.6rem; flex-wrap:wrap; }
+.shelf-actions button {padding:.85rem 1.25rem;}
+.shelf-actions button:first-child {background:#92e0cb;color:#102733;}
+.studio-tools {margin:.65rem 0;gap:.3rem;}
+.studio-tools button {flex:auto;}
+.word-count {color:#a5bfda;}
+.report section { margin:1rem 0; padding:.75rem 1.25rem; background:#152338; border-radius:.8rem; border:1px solid #304961; }
+.report .warning {color:#ffd189}
+.report main {padding-top:2rem;}
+@media (max-width:740px) {
+  .books {grid-template-columns:1fr; gap:.85rem; margin:1.25rem 0;}
+  button.book {display:grid;grid-template-columns:30% 70%;}
+  .book svg {height:100%;object-fit:cover;}
+  .book div {padding:.8rem;}
+  .book h2 {font-size:1.25rem;margin:.35rem 0;}
+  .book p {font-size:.88rem;margin:0 0 .5rem;}
+  .book strong {font-size:.82rem;}
+}
+.cast {margin:0 0 1rem;padding:.6rem;background:#19263d;border-radius:.5rem;}
+.cast summary {font-size:.88rem;color:#accde8;overflow-wrap:anywhere}
+.cast label {margin-top:.6rem}
+.cast input[type=color] {height:44px;padding:4px}
+.cast img,.node-speaker img,.player h2 img {width:2.6rem;height:2.6rem;vertical-align:middle;margin-right:.6rem;border-radius:50%}
+.node-speaker img {width:1.65rem;height:1.65rem}

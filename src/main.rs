@@ -4,9 +4,11 @@ use dioxus::events::{FormEvent, KeyboardEvent, PointerEvent, WheelEvent};
 use dioxus::html::input_data::MouseButton;
 use dioxus::prelude::*;
 use keyboard_types::{Key, Modifiers};
+mod analysis;
 mod draft;
 mod editor;
 mod export;
+mod library;
 mod model;
 mod panels;
 mod play;
@@ -44,12 +46,60 @@ fn App() -> Element {
         state
     });
     let mut last_cursor = use_signal(Point::default);
+    let mut show_json = use_signal(|| false);
     let mut import_buffer = use_signal(String::new);
 
     let mut import_error = use_signal(String::new);
     let mut playing = use_signal(|| false);
-    use_history_keys(nodes, ui, playing);
+    let mut welcome = use_signal(|| nodes.peek().is_new());
+    let mut checking = use_signal(|| false);
+    use_history_keys(nodes, ui, playing, welcome, checking);
+    if *welcome.read() {
+        return rsx! {
+            style { "{STYLE}" }
+            panels::Welcome {
+                new_draft: nodes.read().is_new(),
+                on_pick: move |pick: Option<usize>| {
+                    if let Some(i) = pick {
+                        if !nodes.read().is_new()
+                            && (!web_sys::window()
+                                .is_some_and(|w| {
+                                    w.confirm_with_message(
+                                            "Replace the current draft with this selection?",
+                                        )
+                                        .unwrap_or(false)
+                                }) || !nodes.read().confirm_replacement())
+                        {
+                            return;
+                        }
+                        if i < 3 {
+                            nodes.write().edit(|g| *g = library::book(i));
+                        } else {
+                            nodes.write().fresh();
+                        }
+                        let mut state = EditorUiState::default();
+                        if let Some(first) = nodes.read().nodes().first() {
+                            state.pan = Point {
+                                x: 40. - first.position.x,
+                                y: 32. - first.position.y,
+                            };
+                        }
+                        ui.set(state);
+                        import_buffer.set(String::new());
+                        import_error.set(String::new());
+                    }
+                    welcome.set(false);
+                },
+            }
+        };
+    }
     let mut snapshot_nodes = nodes.read().nodes().to_vec();
+    if *checking.read() {
+        return rsx! {
+            style { "{STYLE}" }
+            panels::Checks { nodes: snapshot_nodes, on_exit: move |_| checking.set(false) }
+        };
+    }
     if *playing.read() {
         return rsx! {
             style { "{STYLE}" }
@@ -73,24 +123,8 @@ fn App() -> Element {
         .map(|node| (node.id.clone(), node.title.clone()))
         .collect();
     let search_query = snapshot_ui.search_query.clone();
-    let search_results: Vec<(String, String)> = if search_query.trim().is_empty() {
-        Vec::new()
-    } else {
-        let query = search_query.to_lowercase();
-        snapshot_nodes
-            .iter()
-            .filter(|node| {
-                node.title.to_lowercase().contains(&query)
-                    || node
-                        .speaker
-                        .as_ref()
-                        .is_some_and(|s| s.to_lowercase().contains(&query))
-                    || node.text.to_lowercase().contains(&query)
-            })
-            .take(12)
-            .map(|node| (node.id.clone(), node.title.clone()))
-            .collect()
-    };
+    let search_results = analysis::search(&snapshot_nodes, &search_query);
+    let word_count = analysis::words(&snapshot_nodes);
     let inspector_node = selected_id
         .as_ref()
         .and_then(|selected| snapshot_nodes.iter().find(|n| &n.id == selected))
@@ -131,6 +165,9 @@ fn App() -> Element {
                                 )
                             });
                     },
+                }
+                if let Some(speaker) = &node.speaker {
+                    panels::SpeakerEditor { nodes, name: speaker.clone() }
                 }
                 label { "Dialog Text" }
                 textarea {
@@ -233,9 +270,25 @@ fn App() -> Element {
             p { class: "placeholder", "Select a node to edit its properties." }
         }
     };
-    let export_json =
-        serde_json::to_string_pretty(&snapshot_nodes).unwrap_or_else(|_| "[]".to_string());
-    let connection_paths = compute_connection_paths(&snapshot_nodes);
+    let export_json = if snapshot_nodes.len() <= 100 || *show_json.read() {
+        serde_json::to_string_pretty(&snapshot_nodes).ok()
+    } else {
+        None
+    };
+    let size = viewport();
+    let large = snapshot_nodes.len() > 100;
+    let visible = |node: &DialogNode| {
+        let Point { x, y } = node.position;
+        let z = snapshot_ui.zoom;
+        let p = snapshot_ui.pan;
+        let height = 260. + node.choices.len() as f32 * 86.;
+        !large
+            || (x * z + p.x < size.x + 80.
+                && (x + NODE_WIDTH) * z + p.x > -80.
+                && y * z + p.y < size.y + 80.
+                && (y + height) * z + p.y > -80.)
+    };
+    let connection_paths = compute_connection_paths(&snapshot_nodes, visible);
     let zoom_display = format!("{:.0}%", snapshot_ui.zoom * 100.0);
 
     let canvas_grid_offset = format!(
@@ -420,7 +473,9 @@ fn App() -> Element {
                                         .unwrap_or(false)
                                 })
                             {
-                                if !nodes.read().confirm_replacement(){return;}
+                                if !nodes.read().confirm_replacement() {
+                                    return;
+                                }
                                 nodes.write().fresh();
                                 ui.set(EditorUiState::default());
                                 import_buffer.set(String::new());
@@ -458,30 +513,36 @@ fn App() -> Element {
                                         .unwrap_or(false)
                                 })
                             {
+                                if !nodes.read().confirm_shared_replacement() {
+                                    return;
+                                }
                                 nodes.write().keep_tab_copy();
                             }
                         },
                         "Keep this tab"
                     }
                     if !nodes.read().corrupt {
-                    button {
-                        class: "secondary",
-                        onclick: move |_| {
-                            if web_sys::window()
-                                .is_some_and(|w| {
-                                    w.confirm_with_message(
-                                            "Replace this tab’s edits with the browser draft?",
-                                        )
-                                        .unwrap_or(false)
-                                })
-                            {
-                                if !nodes.read().confirm_replacement(){return;}
-                                nodes.write().use_browser_copy();
-                                ui.set(EditorUiState::default());
-                            }
-                        },
-                        "Load browser draft"
-                    }}
+                        button {
+                            class: "secondary",
+                            onclick: move |_| {
+                                if web_sys::window()
+                                    .is_some_and(|w| {
+                                        w.confirm_with_message(
+                                                "Replace this tab’s edits with the browser draft?",
+                                            )
+                                            .unwrap_or(false)
+                                    })
+                                {
+                                    if !nodes.read().confirm_replacement() {
+                                        return;
+                                    }
+                                    nodes.write().use_browser_copy();
+                                    ui.set(EditorUiState::default());
+                                }
+                            },
+                            "Load browser draft"
+                        }
+                    }
                 }
             }
             div { class: "content",
@@ -563,8 +624,8 @@ fn App() -> Element {
                         }
                         {
                             snapshot_nodes
-
                                 .iter()
+                                .filter(|n| visible(n))
                                 .map(|node_ref| {
                                     let node = node_ref.clone();
                                     let connecting_state = connecting_snapshot.clone();
@@ -659,7 +720,16 @@ fn App() -> Element {
                                                 strong { "{node.title}" }
                                             }
                                             if let Some(speaker) = &node.speaker {
-                                                p { class: "node-speaker", "{speaker}" }
+                                                p { class: "node-speaker",
+                                                    if let Some(profile) = snapshot_nodes[0].cast.get(speaker) {
+                                                        if let Some(pic) = &profile.portrait {
+                                                            img { src: pic.clone(), alt: "" }
+                                                        }
+                                                        span { color: profile.color.clone(), "{speaker}" }
+                                                    } else {
+                                                        "{speaker}"
+                                                    }
+                                                }
                                             }
                                             p { class: "node-preview", "{truncate_text(&node.text, 120)}" }
                                             div { class: "node-actions",
@@ -760,32 +830,51 @@ fn App() -> Element {
                             }
                         }
                     }
-                    select {
-                        class: "jump",
-                        aria_label: "Jump to node",
-                        value: selected_id.clone().unwrap_or_default(),
-                        onchange: move |event| {
-                            let id = event.value();
-                            if id.is_empty() {
-                                ui.write().selection.clear();
-                            } else {
-                                if multi {
-                                    let mut state = ui.write();
-                                    if !state.selection.contains(&id) {
-                                        state.selection.push(id.clone());
-                                    }
+                    if !large {
+                        select {
+                            class: "jump",
+                            aria_label: "Jump to node",
+                            value: selected_id.clone().unwrap_or_default(),
+                            onchange: move |event| {
+                                let id = event.value();
+                                if id.is_empty() {
+                                    ui.write().selection.clear();
                                 } else {
-                                    ui.write().selection = vec![id.clone()];
+                                    if multi {
+                                        let mut state = ui.write();
+                                        if !state.selection.contains(&id) {
+                                            state.selection.push(id.clone());
+                                        }
+                                    } else {
+                                        ui.write().selection = vec![id.clone()];
+                                    }
+                                    focus_on_node_by_id(&id, nodes, ui);
                                 }
-                                focus_on_node_by_id(&id, nodes, ui);
+                                show_inspector();
+                            },
+                            option { value: "", "Jump to a node…" }
+                            for n in &snapshot_nodes {
+                                option { value: n.id.clone(), "{n.title}" }
                             }
-                            show_inspector();
-                        },
-                        option { value: "", "Jump to a node…" }
-                        for n in &snapshot_nodes {
-                            option { value: n.id.clone(), "{n.title}" }
                         }
                     }
+                    div { class: "studio-tools",
+                        button {
+                            class: "secondary",
+                            onclick: move |_| welcome.set(true),
+                            "Stories"
+                        }
+                        button {
+                            class: "secondary",
+                            onclick: move |_| {
+                                nodes.write().edit(|g| analysis::arrange(&mut g.0));
+                                frame_all_nodes(nodes, ui);
+                            },
+                            "Arrange"
+                        }
+                        button { onclick: move |_| checking.set(true), "Check paths" }
+                    }
+                    small { class: "word-count", "{word_count} words" }
                     h2 { "Add a node" }
                     div { class: "toolbar",
                         button { onclick: move |_| add_node(NodeKind::Start, nodes, ui),
@@ -823,10 +912,10 @@ fn App() -> Element {
                         }
                     }
                     div { class: "search-panel",
-                        label { "Quick Search" }
+                        label { "Search all lines" }
                         input {
                             r#type: "search",
-                            placeholder: "Title, speaker, or text…",
+                            placeholder: "Find a line, choice or speaker…",
                             value: "{search_query}",
                             oninput: move |evt: FormEvent| {
                                 let mut state = ui.write();
@@ -844,7 +933,6 @@ fn App() -> Element {
                                             let title_text = title.clone();
                                             rsx! {
                                                 li {
-                                                    key: "{node_id}",
                                                     onclick: move |_| {
                                                         {
                                                             let mut state = ui.write();
@@ -868,10 +956,21 @@ fn App() -> Element {
                     {inspector_panel}
                     div { class: "export-section",
                         h3 { "Export JSON" }
-                        textarea {
-                            readonly: true,
-                            rows: 10,
-                            value: "{export_json}",
+                        if large {
+                            button { onclick: move |_| show_json.toggle(),
+                                if *show_json.read() {
+                                    "Hide JSON"
+                                } else {
+                                    "Show JSON"
+                                }
+                            }
+                        }
+                        if let Some(export_json) = export_json {
+                            textarea {
+                                readonly: true,
+                                rows: 10,
+                                value: "{export_json}",
+                            }
                         }
                         h4 { "Load JSON" }
                         textarea {
@@ -889,6 +988,7 @@ fn App() -> Element {
                                             import_error.set(format!("Could not load JSON · {message}"))
                                         }
                                         Ok(parsed) => {
+                                            show_json.set(false);
                                             nodes.write().edit(|g| *g = parsed);
                                             import_error.set(String::new());
                                             let mut state = ui.write();
@@ -1024,7 +1124,7 @@ fn frame_all_nodes(nodes: Signal<Draft>, mut ui: Signal<EditorUiState>) {
 fn focus_on_node(node: &DialogNode, mut ui: Signal<EditorUiState>) {
     let mut state = ui.write();
     let size = viewport();
-    if narrow() {
+    if narrow() || state.zoom < 0.5 {
         state.zoom = 1.;
     }
     let zoom = state.zoom;
@@ -1050,11 +1150,17 @@ fn focus_on_node_by_id(node_id: &str, nodes: Signal<Draft>, ui: Signal<EditorUiS
     }
 }
 
-fn compute_connection_paths(nodes: &[DialogNode]) -> Vec<ConnectionPath> {
+fn compute_connection_paths(
+    nodes: &[DialogNode],
+    visible: impl Fn(&DialogNode) -> bool,
+) -> Vec<ConnectionPath> {
+    let by_id: HashMap<_, _> = nodes.iter().map(|n| (&n.id, n)).collect();
     let mut paths = Vec::new();
     for node in nodes {
         for target in &node.outputs {
-            if let Some(target_node) = nodes.iter().find(|n| n.id == *target) {
+            if let Some(target_node) = by_id.get(target)
+                && (visible(node) || visible(target_node))
+            {
                 paths.push(ConnectionPath {
                     start: Point {
                         x: node.position.x + NODE_WIDTH,
@@ -1072,7 +1178,8 @@ fn compute_connection_paths(nodes: &[DialogNode]) -> Vec<ConnectionPath> {
         if node.kind == NodeKind::Choice {
             for (index, choice) in node.choices.iter().enumerate() {
                 if let Some(target_id) = &choice.target
-                    && let Some(target_node) = nodes.iter().find(|n| n.id == *target_id)
+                    && let Some(target_node) = by_id.get(target_id)
+                    && (visible(node) || visible(target_node))
                 {
                     paths.push(ConnectionPath {
                         start: Point {
@@ -1198,13 +1305,21 @@ fn step(mut nodes: Signal<Draft>, mut ui: Signal<EditorUiState>, redo: bool) {
 }
 
 // Capture before the sidebar stops propagation, including when focus is on the page body.
-fn use_history_keys(nodes: Signal<Draft>, ui: Signal<EditorUiState>, playing: Signal<bool>) {
+fn use_history_keys(
+    nodes: Signal<Draft>,
+    ui: Signal<EditorUiState>,
+    playing: Signal<bool>,
+    welcome: Signal<bool>,
+    checking: Signal<bool>,
+) {
     use wasm_bindgen::{JsCast, closure::Closure};
     let listener = use_hook(move || {
         let window = web_sys::window()?;
         let handler = Closure::<dyn FnMut(web_sys::KeyboardEvent)>::new(
             move |key: web_sys::KeyboardEvent| {
                 if !*playing.peek()
+                    && !*welcome.peek()
+                    && !*checking.peek()
                     && (key.ctrl_key() || key.meta_key())
                     && !key.alt_key()
                     && key.key().eq_ignore_ascii_case("z")

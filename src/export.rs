@@ -9,7 +9,7 @@ fn html(nodes: &[DialogNode]) -> Result<String, &'static str> {
     let scenes: Vec<_> = nodes.iter().map(|node| serde_json::json!({
         "title":node.title,"speaker":node.speaker,"text":node.text,"end":node.kind==NodeKind::End
     })).collect();
-    let data = serde_json::json!({"start":start,"initial":story.initial,"routes":story.routes,"scenes":scenes});
+    let data = serde_json::json!({"edition":uuid::Uuid::new_v4().to_string(),"cast":nodes[0].cast,"start":start,"initial":story.initial,"routes":story.routes,"scenes":scenes});
     // Prevent story text from closing the JSON script element.
     Ok(include_str!("story.html").replacen(
         "__DATA__",

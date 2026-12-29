@@ -11,6 +11,16 @@ Visual node-based dialog authoring built with [Dioxus 0.7](https://dioxuslabs.co
 - **Data IO** – Serialize/deserialize to JSON (compatible with `DialogNode`/`ChoiceOption`) for painless engine integration.
 - **Sample storyline** – Ships with an RPG-style branching conversation to showcase all node types immediately.
 
+## Start a story
+
+On first visit, choose a blank canvas or a story. **The Thirteenth Bell** lets a detective gather clues in either order. **A Penny for Tomorrow** remembers what you owe. **Platform Nine in June** branches on a keepsake. Open **Stories** to return to the library. A saved draft reopens directly.
+
+- **Search all lines** finds titles, speakers, dialogue lines and choice labels. Select a result to focus its card and open the inspector.
+- **Speaker style** shares a colour and an optional portrait across matching speaker names. Choose a PNG, JPEG or WebP up to 20 MB. The browser crops a square 192 px thumbnail locally. A linked image server is never needed.
+- **Arrange** places branches in columns, separates disconnected passages and can be undone in one step.
+- **Check paths** lists endings, the replies that reach them, and choices that never appear. It applies conditions and effects on each route. The overall word count includes every option. Each route counts dialogue and selected replies at 200 words per minute.
+- The check collapses exact repeats of a node and its variable values. For very large graphs or changing loops it stops after 20,000 visits, 500 paths or a depth or pending queue of 2,048. It labels incomplete results so unexplored routes are never called impossible.
+
 ## Writing and recovery
 
 The header shows the save status. Each graph edit immediately saves one draft in local storage for this browser and site. Reloading restores the graph, including an empty canvas. **Start fresh** asks for confirmation and replaces the draft with a blank canvas. Copy **Export JSON** for a separate backup before clearing browser data, switching devices, or changing sites.
@@ -31,7 +41,7 @@ Names are case-sensitive. Use letters, digits and underscores, starting with a l
 
 ## Share, import and rearrange
 
-- **Export playable story** downloads `story.html`. Send this one file to a reader. Open it in a browser with JavaScript enabled, even offline. Some phone file previewers disable scripts. The file contains all passages and rules, including hidden alternatives. Keep an editable JSON backup.
+- **Export playable story** downloads `story.html`. Send this one file to a reader. Switch between Paper and Dusk. The browser saves the current scene, variables and theme per export on the device when local storage is available. Restart clears the run and keeps the theme. File viewers that block storage show a warning. Open it in a browser with JavaScript enabled, even offline. Some phone file previewers disable scripts. The file contains all passages and rules, including hidden alternatives. Keep an editable JSON backup.
 - **Import Twee** accepts a file or pasted passages. Review skipped lines before replacing the graph. See the [supported subset and example](docs/twee.md).
 - Shift-click cards or turn on **Multi-select** and tap each card. Drag the group, copy it, or delete it in one undo step. Copies link to each other and retain outside destinations.
 - On a phone, drag empty canvas to pan and use the minus, percentage and plus buttons to zoom out, fit the story and zoom in. Jump to a node by name to focus it. Change choice destinations from the inspector.
@@ -107,7 +117,9 @@ The exported JSON mirrors this structure, making it trivial to bridge into Unity
 
 ## Tests
 
-Run `cargo test --locked` for graph and playback tests. With Python Playwright and Chromium installed, run `EDITOR_URL=http://127.0.0.1:8080 python tests/browser.py` against the served build. Replace the URL with the one printed by your server. The test uses an isolated browser context. Run `tests/story.py` and `tests/evening.py` the same way with the same `EDITOR_URL`. These cover the offline download, touch, import, group edits, 3,000 inspector edits, memory samples and tab recovery. Use a release build for the memory check. Set `SCREENSHOTS` to an existing directory for browser captures.
+Run `cargo test --locked` for graph and playback tests. The Actions workflow builds once and runs all suites with touch enabled at 402 × 874 in Chromium, WebKit and Firefox. For a local run install `playwright==1.62.0`, run `python -m playwright install --with-deps chromium webkit firefox`, then set `ENGINE` to one of those names. With Python Playwright and Chromium installed, run `EDITOR_URL=http://127.0.0.1:8080 python tests/browser.py` against the served build. Replace the URL with the one printed by your server. The test uses an isolated browser context. Run `tests/story.py`, `tests/studio.py`, `tests/recovery.py`, `tests/benchmark.py` and `tests/evening.py` the same way with the same `EDITOR_URL`. These cover the offline download, touch, import, group edits, 3,000 inspector edits, memory samples and tab recovery. Use a release build for the memory check. Set `SCREENSHOTS` to an existing directory for browser captures.
+
+The benchmark uses a 1,000-node connected graph in five trials. It times loading pasted JSON, a pointer drag through the saved position, and undo through the updated DOM and layout. It excludes download, WebAssembly startup and user think time. Large graphs render only nearby cards and offer **Show JSON** on demand. Only Chromium exposes the CDP heap sampler and native swipe protocol. Other engines run native taps and dispatch touch pointer events for drags.
 
 ## Development Workflow
 

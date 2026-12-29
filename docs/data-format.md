@@ -59,3 +59,7 @@ The editor reads/writes a straightforward JSON array of `DialogNode` objects. Ea
 The top level remains an array. The first node can carry a `variables` object with initial numeric and boolean values, such as `{"coins":3,"hasMap":false}`. If the first node is deleted, the next node inherits the declarations. Deleting every node also removes declarations. A copy never duplicates them.
 
 Each choice may include a `condition` string and an `effect` string. Empty rule fields and empty variable maps are omitted. Old files need no changes. Live Play values, history and selection stay outside the array. See [Give a choice a consequence](../README.md#give-a-choice-a-consequence) for syntax.
+
+## Speakers
+
+An optional `cast` object on the first node maps exact speaker names to a six-digit hex `color` and an optional embedded `portrait` data URL (PNG or JPEG). Nodes still refer to each speaker by name. The first remaining node inherits the cast after deletion. Empty casts are omitted. Progress in an exported HTML story stays in browser storage and never changes the author’s JSON.

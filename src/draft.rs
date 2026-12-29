@@ -27,6 +27,10 @@ pub struct Draft {
 }
 
 impl Draft {
+    pub fn is_new(&self) -> bool {
+        self.last_saved.is_none() && !self.conflict && !self.history.can_undo()
+    }
+
     pub fn load() -> Self {
         let stored = storage().and_then(|s| s.get_item(KEY).ok());
         let last_saved = stored.clone().flatten();
@@ -75,11 +79,25 @@ impl Draft {
         let readable = tab_storage()
             .and_then(|s| s.get_item(TAB).ok().flatten())
             .is_some_and(|json| Graph::parse(&json).is_ok_and(|g| !g.0.is_empty()));
-        !readable
+        if !readable {
+            return self.confirm_shared_replacement();
+        }
+        web_sys::window().is_some_and(|w| {
+            w.confirm_with_message("This will overwrite the readable recovery copy in this tab. Discard that copy too?").unwrap_or(false)
+        })
+    }
+
+    pub fn confirm_shared_replacement(&self) -> bool {
+        let shared = self
+            .last_saved
+            .as_deref()
+            .is_some_and(|s| Graph::parse(s).is_ok_and(|g| !g.0.is_empty()));
+        !shared
             || web_sys::window().is_some_and(|w| {
                 w.confirm_with_message(
-            "This will overwrite the readable recovery copy in this tab. Discard that copy too?"
-        ).unwrap_or(false)
+                    "The browser still has a readable draft. Overwrite that saved copy?",
+                )
+                .unwrap_or(false)
             })
     }
 

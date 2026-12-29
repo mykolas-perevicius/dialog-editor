@@ -1,5 +1,23 @@
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use uuid::Uuid;
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Speaker {
+    pub color: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub portrait: Option<String>,
+}
+impl Default for Speaker {
+    fn default() -> Self {
+        Self {
+            color: "#9adacb".into(),
+            portrait: None,
+        }
+    }
+}
+pub type Cast = BTreeMap<String, Speaker>;
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct DialogNode {
     pub id: String,
@@ -13,6 +31,8 @@ pub struct DialogNode {
     pub outputs: Vec<String>,
     #[serde(default, skip_serializing_if = "crate::rules::Variables::is_empty")]
     pub variables: crate::rules::Variables,
+    #[serde(default, skip_serializing_if = "Cast::is_empty")]
+    pub cast: Cast,
     #[serde(default)]
     pub choices: Vec<ChoiceOption>,
 }
@@ -28,6 +48,7 @@ impl DialogNode {
             text: String::new(),
             outputs: Vec::new(),
             variables: Default::default(),
+            cast: Default::default(),
             choices: if kind == NodeKind::Choice {
                 vec![ChoiceOption::new("Option A"), ChoiceOption::new("Option B")]
             } else {
@@ -52,6 +73,7 @@ impl DialogNode {
             text,
             outputs: Vec::new(),
             variables: Default::default(),
+            cast: Default::default(),
             choices: if kind == NodeKind::Choice {
                 vec![ChoiceOption::new("Option A")]
             } else {

@@ -57,8 +57,25 @@ impl Graph {
             }
         }
         // Keep declarations on the first node so legacy exports remain plain arrays.
+        let mut cast = Cast::new();
         let mut variables = crate::rules::Variables::new();
         for node in &mut nodes {
+            for (name, speaker) in std::mem::take(&mut node.cast) {
+                if speaker.color.len() != 7
+                    || !speaker.color.starts_with('#')
+                    || !speaker.color[1..].chars().all(|v| v.is_ascii_hexdigit())
+                    || speaker.portrait.as_ref().is_some_and(|p| {
+                        !["data:image/png;base64,", "data:image/jpeg;base64,"]
+                            .iter()
+                            .any(|prefix| p.starts_with(prefix))
+                    })
+                {
+                    return Err("Invalid speaker colour or portrait".into());
+                }
+                if cast.insert(name, speaker).is_some() {
+                    return Err("Duplicate speaker".into());
+                }
+            }
             for (name, value) in std::mem::take(&mut node.variables) {
                 if variables.insert(name, value).is_some() {
                     return Err("Duplicate variable".into());
@@ -67,6 +84,7 @@ impl Graph {
         }
         if let Some(first) = nodes.first_mut() {
             first.variables = variables;
+            first.cast = cast;
         }
         Ok(Self(nodes))
     }
@@ -117,10 +135,15 @@ impl Graph {
     }
 
     pub fn delete(&mut self, ids: &[String]) {
-        let vars = self.0.first_mut().map(|n| std::mem::take(&mut n.variables));
+        let vars = self.0.first_mut().map(|n| {
+            (
+                std::mem::take(&mut n.variables),
+                std::mem::take(&mut n.cast),
+            )
+        });
         self.0.retain(|n| !ids.contains(&n.id));
         if let (Some(first), Some(vars)) = (self.0.first_mut(), vars) {
-            first.variables = vars;
+            (first.variables, first.cast) = vars;
         }
         for n in &mut self.0 {
             n.outputs.retain(|id| !ids.contains(id));
@@ -145,6 +168,7 @@ impl Graph {
             let mut copy = node.clone();
             copy.id = id.clone();
             copy.variables.clear();
+            copy.cast.clear();
             copy.title.push_str(" Copy");
             copy.position.x += 80.;
             copy.position.y += 60.;

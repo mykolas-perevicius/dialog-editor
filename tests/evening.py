@@ -1,10 +1,9 @@
 """Exercise real inspector events, bounded history and conflicting tab saves."""
 import json
 import os
-from shutil import which
+from engine import ENGINE, PHONE, URL, launch, open_editor
 from playwright.sync_api import expect, sync_playwright
 
-URL = os.getenv("EDITOR_URL", "http://127.0.0.1:4185")
 
 
 def graph(page):
@@ -17,22 +16,23 @@ def edit(page, text):
 
 
 def sample(page, session):
-    session.send("HeapProfiler.collectGarbage")
+    if session:
+        session.send("HeapProfiler.collectGarbage")
     wasm = page.evaluate("window.__dx_mainWasm.memory.buffer.byteLength")
-    heap = session.send("Runtime.getHeapUsage")["usedSize"]
+    heap = session.send("Runtime.getHeapUsage")["usedSize"] if session else 0
     print(f"WASM {wasm} bytes, JS heap {heap} bytes", flush=True)
     return wasm, heap
 
 
 with sync_playwright() as pw:
-    browser = pw.chromium.launch(headless=True, executable_path=which("chromium"))
-    context = browser.new_context(viewport={"width": 1600, "height": 960})
+    browser = launch(pw)
+    context = browser.new_context(**PHONE)
     page = context.new_page()
     errors = []
     page.on("pageerror", lambda e: errors.append(str(e)))
-    page.goto(URL)
+    open_editor(page)
     edit(page, "Opening")
-    session = context.new_cdp_session(page)
+    session = context.new_cdp_session(page) if ENGINE == "chromium" else None
     readings = []
     for batch in range(6):
         page.locator(".inspector textarea").evaluate("""async (field, batch) => {

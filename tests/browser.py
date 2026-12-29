@@ -2,7 +2,7 @@
 import json
 import os
 from pathlib import Path
-from shutil import which
+from engine import ENGINE, PHONE, URL, launch, open_editor
 from playwright.sync_api import expect, sync_playwright
 
 
@@ -48,10 +48,10 @@ def check_history(page):
     export = page.locator(".export-section textarea").first
     saved = export.input_value()
     box = page.locator(".node-header").first.bounding_box()
-    x, y = box["x"] + 30, box["y"] + 10
+    x, y = box["x"] + 14, box["y"] + 2
     page.mouse.move(x, y)
     page.mouse.down()
-    page.mouse.move(x + 20, y + 150, steps=8)
+    page.mouse.move(x + 20, y + 42, steps=8)
     page.mouse.up()
     expect(export).not_to_have_value(saved)
     click(page, "Undo")
@@ -151,7 +151,7 @@ def check_storage(page):
     page.reload()
     expect(status).to_contain_text("Unreadable")
     click(page, "Dialog")
-    expect(page.locator(".node-card")).to_have_count(8)
+    expect(page.locator(".node-card")).to_have_count(1)
     assert page.evaluate("key => localStorage.getItem(key)", key) == "damaged"
     click(page, "Start fresh")
     expect(status).to_contain_text("Saved")
@@ -174,12 +174,12 @@ def check_storage(page):
 
 
 with sync_playwright() as playwright:
-    browser = playwright.chromium.launch(executable_path=which("chromium"), headless=True)
-    context = browser.new_context(viewport={"width": 1600, "height": 960})
+    browser = launch(playwright)
+    context = browser.new_context(**PHONE)
     page = context.new_page()
     errors = []
     page.on("pageerror", lambda error: errors.append(str(error)))
-    page.goto(os.getenv("EDITOR_URL", "http://127.0.0.1:4173"))
+    open_editor(page)
     check_text_editing(page)
     check_history(page)
     check_connections(page)

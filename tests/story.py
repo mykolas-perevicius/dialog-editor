@@ -3,13 +3,11 @@ import json
 import os
 import re
 from pathlib import Path
-from shutil import which
+from engine import ENGINE, PHONE, URL, launch, open_editor
 from tempfile import TemporaryDirectory
 
 from playwright.sync_api import expect, sync_playwright
 
-URL = os.getenv("EDITOR_URL", "http://127.0.0.1:4185")
-PHONE = dict(viewport={"width": 402, "height": 874}, has_touch=True, is_mobile=True)
 
 
 def button(page, text):
@@ -94,10 +92,10 @@ def group_and_twee(page):
     expect(page.locator(".node-card.selected")).to_have_count(2)
     before = graph(page)
     box = cards.nth(1).bounding_box()
-    x, y = box["x"] + 25, box["y"] + 10
+    x, y = box["x"] + 15, box["y"] + 2
     page.mouse.move(x, y)
     page.mouse.down()
-    page.mouse.move(x + 20, y + 120, steps=10)
+    page.mouse.move(x + 20, y + 44, steps=10)
     page.mouse.up()
     after = graph(page)
     assert [i for i, pair in enumerate(zip(before, after)) if pair[0] != pair[1]] == [1, 2]
@@ -133,6 +131,16 @@ def group_and_twee(page):
 
 
 def swipe(page, x, y, dx, dy):
+    if ENGINE != "chromium":
+        # Playwright exposes native taps but no cross-engine touchscreen swipe API.
+        page.evaluate("""([x,y,dx,dy])=>{
+            const el=document.elementFromPoint(x,y);
+            for(let i=0;i<=12;i++) el.dispatchEvent(new PointerEvent(
+                i===0?"pointerdown":i===12?"pointerup":"pointermove",
+                {pointerType:"touch",pointerId:1,bubbles:true,button:0,buttons:i===12?0:1,
+                 clientX:x+dx*i/12,clientY:y+dy*i/12}));
+        }""",[x,y,dx,dy])
+        return
     cdp = page.context.new_cdp_session(page)
     for i in range(12):
         cdp.send("Input.dispatchTouchEvent", {
@@ -147,8 +155,8 @@ def swipe(page, x, y, dx, dy):
 
 def phone_edit(browser):
     page = browser.new_page(**PHONE)
-    page.set_default_timeout(5000)
-    page.goto(URL)
+    page.set_default_timeout(10000)
+    open_editor(page)
     cards = page.locator(".node-header")
     cards.first.tap()
     page.locator(".inspector textarea").fill("The last ferry is leaving.")
@@ -186,12 +194,12 @@ def phone_edit(browser):
 
 
 with sync_playwright() as pw:
-    browser = pw.chromium.launch(executable_path=which("chromium"), headless=True)
-    page = browser.new_page(viewport={"width": 1600, "height": 960})
-    page.set_default_timeout(5000)
+    browser = launch(pw)
+    page = browser.new_page(**PHONE)
+    page.set_default_timeout(10000)
     errors = []
     page.on("pageerror", lambda e: errors.append(str(e)))
-    page.goto(URL)
+    open_editor(page)
     rules_and_export(page, browser)
     group_and_twee(page)
     phone_edit(browser)
