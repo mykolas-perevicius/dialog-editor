@@ -44,7 +44,7 @@ The editor reads/writes a straightforward JSON array of `DialogNode` objects. Ea
 
 ## Import Tips
 
-1. Click **Load** in the sidebar, paste JSON that matches the schema, and the canvas is replaced wholesale.
+1. Paste JSON in the sidebar and click **Load**. Invalid JSON or duplicate IDs leave the current graph intact. Undo restores the previous graph after a successful load.
 2. Missing fields are defaulted (e.g., `outputs`/`choices` default to empty arrays).
 3. Unknown `kind` strings will fail to parse—validate ahead of time or guard with your own tooling.
 
@@ -52,4 +52,18 @@ The editor reads/writes a straightforward JSON array of `DialogNode` objects. Ea
 
 - Use the read-only **Export JSON** textarea to copy the current graph.
 - The JSON is already “pretty printed” for diff-friendly commits and handcrafted edits.
-- For RON or custom formats, deserialize using the same struct definition in `src/main.rs` and transform as needed.
+- For RON or custom formats, deserialize using the same struct definition in `src/model.rs` and transform as needed.
+
+## Optional choice rules
+
+The top level remains an array. The first node can carry a `variables` object with initial numeric and boolean values, such as `{"coins":3,"hasMap":false}`. If the first node is deleted, the next node inherits the declarations. Deleting every node also removes declarations. A copy never duplicates them.
+
+Each choice may include a `condition` string and an `effect` string. Empty rule fields and empty variable maps are omitted. Old files need no changes. Live Play values, history and selection stay outside the array. See [Give a choice a consequence](../README.md#give-a-choice-a-consequence) for syntax.
+
+## Speakers
+
+An optional `cast` object on the first node maps exact speaker names to a six-digit hex `color` and an optional embedded `portrait` data URL (PNG or JPEG). Nodes still refer to each speaker by name. The first remaining node inherits the cast after deletion. Empty casts are omitted. Progress in an exported HTML story stays in browser storage and never changes the author’s JSON.
+
+## Deleted destinations
+
+Deleting nodes still removes their incoming links. The optional `deleted_outputs` array and a choice’s optional `deleted_target` retain old titles for Story check. They are omitted when empty. Reconnecting a choice clears its notice. A new linear link clears one removed-output notice, or the inspector can dismiss the notices. Undo restores the original links.

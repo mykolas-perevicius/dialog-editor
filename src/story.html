@@ -1,0 +1,139 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; script-src 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>Playable story</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;min-height:100svh;background:#11202b;color:#fff8e6;font:17px/1.55 system-ui;overflow-wrap:anywhere}
+main{max-width:39rem;margin:auto;padding:clamp(1.25rem,5vw,3rem)}
+header{display:flex;align-items:center;justify-content:space-between;border-bottom:1px solid #375052;padding-bottom:1rem;margin-bottom:2rem;gap:1rem}
+small{letter-spacing:.16em;text-transform:uppercase;color:#e8c695;font-weight:600}
+h1{font:normal 2.2rem/1.15 Georgia,serif;margin:1rem 0}
+p{white-space:pre-wrap;font:1.35rem/1.55 Georgia,serif;margin:1rem 0 2rem}
+button{font:inherit;cursor:pointer;color:inherit;background:#1b3840;padding:.9rem 1rem;border:1px solid #457072;border-radius:.75rem;text-align:left;width:100%;margin:.35rem 0;min-height:48px}
+button:enabled:is(:hover,:focus-visible){background:#2e545c}
+header button{width:auto;margin:0;background:transparent;padding:.5rem 1rem}
+button:disabled{opacity:.55} #vars{display:flex;flex-wrap:wrap;gap:.5rem;margin-top:2rem}
+span{color:#94e2ce;font-size:.9rem;padding:.25rem .7rem;border:1px solid #375052;border-radius:1rem}
+body {transition:background-color .2s,color .2s}
+body[data-theme="paper"]{background:#faf4e6;color:#342f29}
+body[data-theme="paper"] button {background:#fffbf3;border-color:#c6b595}
+body[data-theme="paper"] button:enabled:is(:hover,:focus-visible){background:#f3e6cc}
+body[data-theme="paper"] small, body[data-theme="paper"] span {color:#74532a;border-color:#cfbe9e}
+body[data-theme="paper"] header {border-color:#cfbe9e}
+nav {display:flex;gap:.5rem;justify-content:flex-end;margin-bottom:1rem}
+nav button {min-height:44px;padding:.5rem .9rem;width:auto;font-size:.95rem}
+header {margin-bottom:1.6rem}
+h1 {display:flex;gap:1rem;align-items:center;font-size:clamp(1.8rem,7vw,2.7rem)}
+h1 img {border-radius:50%;width:4rem;height:4rem}
+h1.styled {border-left:4px solid var(--accent);padding-left:1rem}
+
+footer {margin-top:2rem;font-size:.85rem;opacity:.8}
+</style>
+</head>
+<body><main>
+<nav><button id="theme">Paper</button><button id="restart">Restart</button></nav>
+<header><small id="chapter"></small></header>
+<article aria-live="polite"><h1></h1><p></p><div id="choices"></div><div id="vars"></div></article><footer id="save" role="status"></footer>
+</main>
+<script type="application/json" id="story">__DATA__</script>
+<script>
+"use strict";
+const $ = selector => document.querySelector(selector);
+const story = JSON.parse($("#story").textContent);
+const key = "story.progress." + story.edition;
+document.title = story.scenes[story.start].title;
+let values, current;
+function save() {
+    try {
+        localStorage.setItem(key,JSON.stringify({current,values:[...values],theme:document.body.dataset.theme}));
+        $("#save").textContent = "Progress saved on this device";
+    } catch {
+        $("#save").textContent = "Storage unavailable. Progress lasts while this page stays open.";
+    }
+}
+function theme(name) {
+    document.body.dataset.theme = name === "paper" ? "paper" : "dusk";
+    $("#theme").textContent = name === "paper" ? "Dusk" : "Paper";
+}
+$("#theme").onclick = () => {
+    theme(document.body.dataset.theme === "paper" ? "dusk" : "paper");
+    save();
+};
+function test({name, op, value}) {
+    const x = values.get(name);
+    switch (op) {
+        case "==": return x === value;
+        case "!=": return x !== value;
+        case ">=": return x >= value;
+        case "<=": return x <= value;
+        case ">": return x > value;
+        case "<": return x < value;
+    }
+}
+function apply({name, op, value}) {
+    const x = values.get(name);
+    const next = op === "=" ? value : op === "+=" ? x + value : x - value;
+    if (typeof next === "boolean" || Number.isFinite(next)) values.set(name, next);
+}
+function show(i) {
+    current = i;
+    const node = story.scenes[i];
+    $("#chapter").textContent = node.title;
+    $("h1").textContent = node.speaker || "";
+    const profile = node.speaker && Object.hasOwn(story.cast,node.speaker) && story.cast[node.speaker];
+    $("h1").classList.toggle("styled",!!profile);
+    if (profile) {
+        $("h1").style.setProperty("--accent",profile.color);
+        if (profile.portrait) {
+            const image = document.createElement("img");
+            image.alt = "";
+            image.setAttribute("src",profile.portrait);
+            $("h1").prepend(image);
+        }
+    }
+    $("p").textContent = node.text;
+    const choices = $("#choices");
+    choices.replaceChildren();
+    for (const route of story.routes[i]) {
+        if (!route.rules.conditions.every(test)) continue;
+        const button = document.createElement("button");
+        button.textContent = route.label;
+        button.disabled = route.target === null;
+        button.onclick = () => {
+            route.rules.effects.forEach(apply);
+            show(route.target);
+        };
+        choices.append(button);
+    }
+    if (!choices.querySelector("button:enabled")) {
+        choices.append(node.end ? "End of dialogue" : "Dead end · no available choices");
+    }
+    $("#vars").replaceChildren();
+    for (const [key, value] of values) {
+        const tag = document.createElement("span");
+        tag.textContent = key + " = " + value;
+        $("#vars").append(tag);
+    }
+    save();
+    window.scrollTo(0, 0);
+}
+function restart() {
+    values = new Map(Object.entries(story.initial));
+    show(story.start);
+}
+$("#restart").onclick = restart;
+let progress;
+try { progress = JSON.parse(localStorage.getItem(key)); } catch {}
+theme(progress?.theme);
+if (Number.isInteger(progress?.current) && story.scenes[progress.current] && Array.isArray(progress.values)) {
+    try {
+        values = new Map(progress.values);
+        if (!Object.entries(story.initial).every(([name,x])=>typeof values.get(name)===typeof x)) throw Error();
+        show(progress.current);
+    } catch { restart(); }
+} else restart();
+</script></body></html>

@@ -4,6 +4,7 @@
 
 ```
 App
+├── Player (read-only playback and graph checks)
 ├── Canvas (nodes, grid, connections)
 │   ├── Pointer handlers (drag, pan, connect)
 │   └── SVG layer (bezier paths)
@@ -16,17 +17,17 @@ App
 ```
 
 - **State** – `use_signal` stores:
-  - `Vec<DialogNode>` – authoritative graph model for rendering + serialization.
+  - `Draft` holds the current graph, bounded undo/redo history and browser save status.
   - `EditorUiState` – selection, drag/pan gestures, connection in-progress, pan/zoom matrix, and search query.
   - `import_buffer` – raw JSON text for the load textarea.
-- **Data flow** – Canvas mutates the graph (dragging, connecting). Sidebar mutates properties and orchestrates commands (duplicate, delete, focus). Export/Import simply read/write the same `Vec<DialogNode>` via `serde_json`.
+- **Data flow** – Edits pass through `Draft::edit` and `History::edit`. Drag positions stay in UI state until release. Undo and redo restore snapshots. Autosave and export serialize only the node array. Play computes routes and reachability in `src/play.rs`.
 
 ## Coordinate Math
 
 World space (node positions) is scaled & translated into screen space using:
 
 ```
-transform: scale(zoom) translate(pan.x, pan.y);
+transform: translate(pan.x, pan.y) scale(zoom);
 ```
 
 `screen_to_world` inverts this transform so pointer events can be converted into node coordinates. `focus_on_node` re-computes a `pan` offset that places a node near the viewport center.
@@ -39,8 +40,7 @@ transform: scale(zoom) translate(pan.x, pan.y);
 
 | File | Purpose |
 | --- | --- |
-| `src/main.rs` | Single-file app (components + helpers organized top-to-bottom). |
-| `logs/latest-build.log` | Most recent `dx build --platform web` transcript for troubleshooting. |
+| `src/main.rs` | Components, keyboard handling and canvas geometry. |
 | `Dioxus.toml` | DX platform defaults (web) + asset folders. |
 
 ## Extending the Editor
