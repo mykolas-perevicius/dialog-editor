@@ -4,9 +4,15 @@ use crate::{draft::Draft, model::*, play, rules, twee};
 use dioxus::prelude::*;
 
 #[component]
-pub(super) fn Player(nodes: Vec<DialogNode>, on_exit: EventHandler<()>) -> Element {
+pub(super) fn Player(
+    nodes: Vec<DialogNode>,
+    guide: Option<Vec<usize>>,
+    on_exit: EventHandler<()>,
+) -> Element {
     let story = play::Story::new(&nodes);
     let start = story.start;
+    let mut step = use_signal(|| 0usize);
+    let expected = guide.as_ref().and_then(|g| g.get(*step.read())).copied();
     let mut current = use_signal(|| start);
     let mut values = use_signal(|| story.initial.clone());
     let initial = story.initial.clone();
@@ -22,6 +28,7 @@ pub(super) fn Player(nodes: Vec<DialogNode>, on_exit: EventHandler<()>) -> Eleme
                         onclick: move |_| {
                             values.set(initial.clone());
                             current.set(start);
+                            step.set(0);
                         },
                         "Restart"
                     }
@@ -29,6 +36,9 @@ pub(super) fn Player(nodes: Vec<DialogNode>, on_exit: EventHandler<()>) -> Eleme
                 }
             }
             main {
+                if expected.is_some() {
+                    p { class: "finish", "Replay · follow the highlighted reply." }
+                }
                 if !live.is_empty() {
                     div { class: "live-values",
                         for (name , value) in &live {
@@ -62,13 +72,16 @@ pub(super) fn Player(nodes: Vec<DialogNode>, on_exit: EventHandler<()>) -> Eleme
                         } else if story.routes[i].iter().all(|r| r.target.is_none() || !r.rules.visible(&live)) {
                             strong { class: "warning", "Dead end · no valid next step" }
                         }
-                        for route in story.routes[i].iter().filter(|r| r.rules.visible(&live)) {
+                        for (j , route) in story.routes[i].iter().enumerate().filter(|(_, r)| r.rules.visible(&live)) {
                             if let Some(target) = route.target {
                                 button {
+                                    class: if expected == Some(j) { "guided" } else { "" },
+                                    disabled: expected.is_some_and(|x| x != j),
                                     onclick: {
                                         let rules = route.rules.clone();
                                         move |_| {
                                             rules.apply(&mut values.write());
+                                            step += 1;
                                             current.set(Some(target));
                                         }
                                     },
@@ -430,9 +443,88 @@ pub(super) fn Welcome(new_draft: bool, on_pick: EventHandler<Option<usize>>) -> 
 }
 
 #[component]
-pub(super) fn Checks(nodes: Vec<DialogNode>, on_exit: EventHandler<()>) -> Element {
-    let report = crate::analysis::report(&nodes);
+pub(super) fn LiveCheck(
+    nodes: Signal<Draft>,
+    on_jump: EventHandler<usize>,
+    on_play: EventHandler<()>,
+) -> Element {
+    let mut expanded = use_signal(|| false);
+    let mut shown = use_signal(|| 10usize);
+    // Only graph writes invalidate this component, not cursor movement.
+    let draft = nodes.read();
+    let graph = draft.nodes();
+    let audit = crate::check::inspect(graph);
+    let count = audit.findings.len();
+    rsx! {
+        div { class: "live-check",
+            button {
+                class: "audit-toggle",
+                aria_expanded: *expanded.read(),
+                onclick: move |_| expanded.toggle(),
+                "Story check"
+                span { "{count} findings" }
+            }
+            if *expanded.read() {
+                if graph.is_empty() {
+                    p { "Add a Start node to begin." }
+                }
+                if audit.partial {
+                    p { class: "warning", "State limit reached. Some branches remain unverified." }
+                }
+                if count == 0 && !graph.is_empty() && !audit.partial {
+                    p { class: "finish", "No problems found." }
+                }
+                div { class: "findings",
+                    for finding in audit.findings.iter().take(*shown.read()) {
+                        button {
+                            class: "finding",
+                            onclick: {
+                                let node = finding.node;
+                                move |_| {
+                                    expanded.set(false);
+                                    on_jump.call(node);
+                                }
+                            },
+                            strong { "{graph[finding.node].title}" }
+                            span { "{finding.message}" }
+                        }
+                    }
+                    if count > *shown.read() {
+                        button { onclick: move |_| shown += 20, "Show more findings" }
+                    }
+                }
+                button { class: "run-paths", onclick: move |_| on_play.call(()), "Play every path" }
+            }
+        }
+    }
+}
+
+#[component]
+pub(super) fn Checks(
+    nodes: Vec<DialogNode>,
+    on_exit: EventHandler<()>,
+    on_replay: EventHandler<Vec<usize>>,
+    on_jump: EventHandler<usize>,
+) -> Element {
+    let audit = use_hook(|| std::rc::Rc::new(crate::check::inspect(&nodes)));
+    let mut page = use_signal(|| 0usize);
+    let mut shown = use_signal(|| 10usize);
+    let first = *page.read() * 20;
+    let graph = use_hook(|| std::rc::Rc::new(nodes.clone()));
+    let mut limit = use_signal(|| crate::check::DEFAULT_STEPS.to_string());
+    let mut report = use_signal(|| audit.play(&nodes, crate::check::DEFAULT_STEPS));
+    let requested = limit
+        .read()
+        .parse::<usize>()
+        .ok()
+        .filter(|n| (1..=100_000).contains(n));
     let words = crate::analysis::words(&nodes);
+    let ending_ids = nodes
+        .iter()
+        .enumerate()
+        .filter_map(|(i, n)| (n.kind == NodeKind::End).then_some(i))
+        .collect::<Vec<_>>();
+    let run = report.read();
     rsx! {
         div { class: "player report",
             header { class: "app-header",
@@ -440,49 +532,121 @@ pub(super) fn Checks(nodes: Vec<DialogNode>, on_exit: EventHandler<()>) -> Eleme
                 button { onclick: move |_| on_exit.call(()), "Back to editor" }
             }
             main {
-                h2 { "{words} words · {report.endings.len()} endings" }
-                p { "Timing includes dialogue and the selected replies at 200 words per minute." }
-                if report.limited {
-                    p { class: "warning",
-                        "Analysis limit reached. Unseen choices and endings may still be reachable."
+                h2 { "{words} words · {run.endings.len()} endings" }
+                div { class: "runner",
+                    label {
+                        "Step limit"
+                        input {
+                            aria_label: "Step limit",
+                            r#type: "number",
+                            min: "1",
+                            max: "100000",
+                            value: "{limit}",
+                            oninput: move |e| limit.set(e.value()),
+                        }
+                    }
+                    button {
+                        disabled: requested.is_none(),
+                        onclick: move |_| {
+                            if let Some(n) = requested {
+                                page.set(0);
+                                shown.set(10);
+                                report.set(audit.play(&graph, n));
+                            }
+                        },
+                        "Play every path"
                     }
                 }
-                if report.cycles {
-                    p { "Repeating a scene with the same values counts once per path." }
+                if requested.is_none() {
+                    p { class: "warning", "Choose 1 to 100,000 steps." }
                 }
-                if report.endings.is_empty() {
+                div { role: "status", class: "coverage",
+                    strong { "Reached {run.reached} of {run.endings.len()} endings" }
+                    if run.limited || run.cycles {
+                        p { class: "warning", "checked {run.checked} paths, more exist" }
+                    } else {
+                        p { "checked {run.checked} paths" }
+                    }
+                    small { "{run.steps} steps · one per scene visit" }
+                    if run.limited {
+                        p { "Limit reached. Unseen endings may still be reachable." }
+                    }
+                    if run.cycles {
+                        p { "A repeated scene with the same condition values stops that branch." }
+                    }
+                }
+                p { "Timing includes dialogue and selected replies at 200 words per minute." }
+                if run.endings.is_empty() {
                     p { class: "warning", "Add an End node to finish the story." }
                 }
-                for (title , paths) in &report.endings {
+                if run.endings.len() > 20 {
+                    div { class: "runner",
+                        button { disabled: first == 0, onclick: move |_| page -= 1, "Previous" }
+                        span { "{first+1}–{(first+20).min(run.endings.len())}" }
+                        button {
+                            disabled: first + 20 >= run.endings.len(),
+                            onclick: move |_| page += 1,
+                            "Next"
+                        }
+                    }
+                }
+                for (index , (title , paths)) in run.endings.iter().enumerate().skip(first).take(20) {
                     section {
                         h3 { "{title}" }
                         if paths.is_empty() {
-                            p { class: "warning",
-                                if report.limited {
-                                    "No path found yet"
+                            button {
+                                class: "finding",
+                                onclick: {
+                                    let node = ending_ids[index];
+                                    move |_| on_jump.call(node)
+                                },
+                                if run.limited {
+                                    "No path found yet · Open node"
                                 } else {
-                                    "Unreachable from Start"
+                                    "Unreachable from Start · Open node"
                                 }
                             }
                         }
-                        for path in paths {
-                            p { "{path}" }
+                        for path in paths.iter().take(*shown.read()).map(|p| run.route(&nodes, p)) {
+                            p { "{path.text}" }
+                            button {
+                                class: "secondary",
+                                onclick: {
+                                    let choices = path.choices.clone();
+                                    move |_| on_replay.call(choices.clone())
+                                },
+                                "Replay route"
+                            }
+                        }
+                        if paths.len() > *shown.read() {
+                            button { onclick: move |_| shown += 10,
+                                "Show more routes ({paths.len()} total)"
+                            }
                         }
                     }
                 }
                 section {
-                    h3 {
-                        if report.limited {
-                            "Choices not seen yet"
+                    h3 { "Choices that never appear" }
+                    if run.hidden.is_empty() {
+                        if run.limited {
+                            p { "No additional conclusions from this run." }
                         } else {
-                            "Choices that never appear"
+                            p { "None found." }
                         }
                     }
-                    if report.hidden.is_empty() {
-                        p { "None found." }
+                    if run.hidden.len() > *shown.read() {
+                        button { onclick: move |_| shown += 10, "Show more choices" }
                     }
-                    for choice in &report.hidden {
-                        p { "{choice}" }
+                    for choice in run.hidden.iter().take(*shown.read()) {
+                        button {
+                            class: "finding",
+                            onclick: {
+                                let node = choice.node;
+                                move |_| on_jump.call(node)
+                            },
+                            strong { "{nodes[choice.node].title}" }
+                            span { "{choice.message}" }
+                        }
                     }
                 }
             }
@@ -609,6 +773,48 @@ pub(super) fn SpeakerEditor(mut nodes: Signal<Draft>, name: String) -> Element {
                     },
                     "Remove portrait"
                 }
+            }
+        }
+    }
+}
+
+#[component]
+pub(super) fn SourceExport(nodes: Signal<Draft>) -> Element {
+    let mut error = use_signal(String::new);
+    let mut download = move |ink: bool| {
+        let draft = nodes.read();
+        let (name, source) = if ink {
+            ("story.ink", crate::interchange::ink(draft.nodes()))
+        } else {
+            ("story.twee", crate::interchange::twee(draft.nodes()))
+        };
+        match source {
+            Err(reason) => error.set(reason),
+            Ok(text) => {
+                if crate::export::save(&text, name, "text/plain").is_err() {
+                    error.set("Download unavailable. Check browser permissions.".into());
+                } else {
+                    error.set(String::new());
+                }
+            }
+        }
+    };
+    rsx! {
+        details { class: "variables sources",
+            summary { "Export Ink or Twee" }
+            p {
+                "Both flatten speaker names into dialogue. Keep JSON for layout, IDs, portraits, colours and exact rules. Reader themes and progress stay in HTML."
+            }
+            p {
+                "Ink preserves branches, conditions and effects. It uses generated knots, prefixes variables with v_, and ends at dead ends. Numbers and whitespace may differ."
+            }
+            button { onclick: move |_| download(true), "Export Ink" }
+            p {
+                "Twee saves plain passages and links only. Every choice is visible, without variables, conditions or effects."
+            }
+            button { onclick: move |_| download(false), "Export Twee" }
+            if !error.read().is_empty() {
+                p { role: "alert", "{error}" }
             }
         }
     }

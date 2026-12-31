@@ -5,9 +5,11 @@ use dioxus::html::input_data::MouseButton;
 use dioxus::prelude::*;
 use keyboard_types::{Key, Modifiers};
 mod analysis;
+mod check;
 mod draft;
 mod editor;
 mod export;
+mod interchange;
 mod library;
 mod model;
 mod panels;
@@ -50,6 +52,7 @@ fn App() -> Element {
     let mut import_buffer = use_signal(String::new);
 
     let mut import_error = use_signal(String::new);
+    let mut guide = use_signal(|| None::<Vec<usize>>);
     let mut playing = use_signal(|| false);
     let mut welcome = use_signal(|| nodes.peek().is_new());
     let mut checking = use_signal(|| false);
@@ -97,13 +100,32 @@ fn App() -> Element {
     if *checking.read() {
         return rsx! {
             style { "{STYLE}" }
-            panels::Checks { nodes: snapshot_nodes, on_exit: move |_| checking.set(false) }
+            panels::Checks {
+                nodes: snapshot_nodes,
+                on_exit: move |_| checking.set(false),
+                on_jump: move |index| {
+                    checking.set(false);
+                    jump_to_finding(index, nodes, ui);
+                },
+                on_replay: move |steps| {
+                    guide.set(Some(steps));
+                    checking.set(false);
+                    playing.set(true);
+                },
+            }
         };
     }
     if *playing.read() {
         return rsx! {
             style { "{STYLE}" }
-            Player { nodes: snapshot_nodes, on_exit: move |_| playing.set(false) }
+            Player {
+                nodes: snapshot_nodes,
+                guide: guide.read().clone(),
+                on_exit: move |_| {
+                    guide.set(None);
+                    playing.set(false);
+                },
+            }
         };
     }
     let snapshot_ui = ui.read().clone();
@@ -142,6 +164,29 @@ fn App() -> Element {
         rsx! {
             div { class: "inspector",
                 h3 { "Node Properties" }
+                if !node.deleted_outputs.is_empty() {
+                    button {
+                        class: "secondary",
+                        onclick: {
+                            let id = node_id.clone();
+                            move |_| nodes.write().edit(|g| g.update(&id, |n| n.deleted_outputs.clear()))
+                        },
+                        "Dismiss removed links"
+                    }
+                }
+                for missing in node.outputs.iter().filter(|target| !title_lookup.contains_key(*target)) {
+                    button {
+                        class: "secondary",
+                        onclick: {
+                            let id = node_id.clone();
+                            let target = missing.clone();
+                            move |_| {
+                                nodes.write().edit(|g| g.update(&id, |n| n.outputs.retain(|t| *t != target)))
+                            }
+                        },
+                        "Remove broken link · {missing}"
+                    }
+                }
                 label { "Title" }
                 input {
                     value: "{node.title}",
@@ -830,6 +875,11 @@ fn App() -> Element {
                             }
                         }
                     }
+                    panels::LiveCheck {
+                        nodes,
+                        on_play: move |_| checking.set(true),
+                        on_jump: move |index| jump_to_finding(index, nodes, ui),
+                    }
                     if !large {
                         select {
                             class: "jump",
@@ -953,6 +1003,7 @@ fn App() -> Element {
                     }
                     VariablesPanel { nodes }
                     TweeImport { nodes, ui }
+                    panels::SourceExport { nodes }
                     {inspector_panel}
                     div { class: "export-section",
                         h3 { "Export JSON" }
@@ -1032,6 +1083,30 @@ fn narrow() -> bool {
         .and_then(|w| w.inner_width().ok())
         .and_then(|w| w.as_f64())
         .is_some_and(|w| w <= 740.)
+}
+
+fn jump_to_finding(index: usize, nodes: Signal<Draft>, mut ui: Signal<EditorUiState>) {
+    let draft = nodes.read();
+    let Some(node) = draft.nodes().get(index) else {
+        return;
+    };
+    {
+        let mut state = ui.write();
+        state.selection = vec![node.id.clone()];
+        state.multi = false;
+        state.connecting = None;
+        state.search_query.clear();
+        state.zoom = 1.;
+        // When coming from the full report the canvas hasn't mounted yet.
+        state.pan = Point {
+            x: 40. - node.position.x,
+            y: 32. - node.position.y,
+        };
+    }
+    if let Some(panel) = element(".sidebar") {
+        focus_on_node(node, ui);
+        panel.set_scroll_top(0);
+    }
 }
 
 fn show_inspector() {

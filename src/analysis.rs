@@ -1,5 +1,5 @@
 //! Structural layout and state-aware story checks. No recursive graph walks.
-use crate::{model::*, play::Story, rules::Variables};
+use crate::{model::*, play::Story};
 use std::collections::{HashSet, VecDeque};
 
 pub fn arrange(nodes: &mut [DialogNode]) {
@@ -90,119 +90,9 @@ pub fn search(nodes: &[DialogNode], input: &str) -> Vec<(String, String)> {
     results
 }
 
-#[derive(Default)]
-pub struct Report {
-    pub endings: Vec<(String, Vec<String>)>,
-    pub hidden: Vec<String>,
-    pub limited: bool,
-    pub cycles: bool,
-}
-
-struct Walk {
-    node: usize,
-    variables: Variables,
-    steps: Vec<String>,
-    words: usize,
-    trail: HashSet<(usize, String)>,
-}
-
-pub fn report(nodes: &[DialogNode]) -> Report {
-    let story = Story::new(nodes);
-    let mut paths = vec![vec![]; nodes.len()];
-    let mut seen = HashSet::new();
-    let mut result = Report::default();
-    let mut pending = Vec::new();
-    if let Some(start) = story.start {
-        pending.push(Walk {
-            node: start,
-            variables: story.initial.clone(),
-            steps: vec![nodes[start].title.clone()],
-            words: 0,
-            trail: HashSet::new(),
-        });
-    }
-    let mut budget = 20_000;
-    let mut total = 0;
-    while let Some(mut state) = pending.pop() {
-        let i = state.node;
-        let n = &nodes[i];
-        if budget == 0 || total >= 500 || state.trail.len() >= 2048 || pending.len() > 2048 {
-            result.limited = true;
-            break;
-        }
-        budget -= 1;
-        if !state
-            .trail
-            .insert((i, serde_json::to_string(&state.variables).unwrap()))
-        {
-            result.cycles = true;
-            continue;
-        }
-        state.words += n.text.split_whitespace().count();
-        if n.kind == NodeKind::End {
-            paths[i].push(format!(
-                "{} · {} words · ~{} s",
-                state.steps.join(" → "),
-                state.words,
-                (state.words * 60).div_ceil(200)
-            ));
-            total += 1;
-            continue;
-        }
-        let mut routes = story.routes[i]
-            .iter()
-            .enumerate()
-            .rev()
-            .filter(|(j, r)| {
-                let visible = r.rules.visible(&state.variables);
-                if visible {
-                    seen.insert((i, *j));
-                }
-                visible && r.target.is_some()
-            })
-            .peekable();
-        let mut next_states = vec![];
-        while let Some((_, r)) = routes.next() {
-            let mut variables = state.variables.clone();
-            r.rules.apply(&mut variables);
-            let mut steps = state.steps.clone();
-            let mut count = state.words;
-            if n.kind == NodeKind::Choice {
-                steps.push(r.label.clone());
-                count += r.label.split_whitespace().count();
-            } else if story.routes[i].len() > 1 {
-                steps.push(r.label.clone());
-            }
-            let trail = if routes.peek().is_none() {
-                std::mem::take(&mut state.trail)
-            } else {
-                state.trail.clone()
-            };
-            next_states.push(Walk {
-                node: r.target.unwrap(),
-                variables,
-                words: count,
-                steps,
-                trail,
-            });
-        }
-        pending.extend(next_states);
-    }
-    for (i, n) in nodes.iter().enumerate() {
-        if n.kind == NodeKind::End {
-            result
-                .endings
-                .push((n.title.clone(), std::mem::take(&mut paths[i])));
-        }
-        if n.kind == NodeKind::Choice {
-            for (j, c) in n.choices.iter().enumerate() {
-                if !seen.contains(&(i, j)) {
-                    result.hidden.push(format!("{} · {}", n.title, c.label));
-                }
-            }
-        }
-    }
-    result
+#[cfg(test)]
+pub fn report(nodes: &[DialogNode]) -> crate::check::Report {
+    crate::check::inspect(nodes).play(nodes, crate::check::DEFAULT_STEPS)
 }
 
 #[cfg(test)]
@@ -239,6 +129,6 @@ mod tests {
         assert_eq!(r.hidden.len(), 1);
         assert_eq!(r.endings.len(), 2);
         assert!(r.endings[1].1.is_empty());
-        assert!(r.endings[0].1[0].contains("peace."));
+        assert!(r.route(&nodes, &r.endings[0].1[0]).text.contains("peace."));
     }
 }

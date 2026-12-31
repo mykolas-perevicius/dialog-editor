@@ -39,31 +39,34 @@ pub fn variable(name: &str, input: &str) -> Result<Value, String> {
 
 #[derive(Clone, Debug, Serialize)]
 pub struct Operation {
-    name: String,
-    op: String,
-    value: Value,
+    pub(crate) name: String,
+    pub(crate) op: String,
+    pub(crate) value: Value,
 }
 #[derive(Clone, Debug, Default, Serialize)]
 pub struct Rules {
-    conditions: Vec<Operation>,
-    effects: Vec<Operation>,
+    pub(crate) conditions: Vec<Operation>,
+    pub(crate) effects: Vec<Operation>,
+}
+
+pub fn parts(item: &str, effect: bool) -> Result<(&str, &str, &str), String> {
+    let ops: &[&str] = if effect {
+        &["+=", "-=", "="]
+    } else {
+        &["==", "!=", ">=", "<=", ">", "<"]
+    };
+    ops.iter()
+        .find_map(|op| item.split_once(op).map(|(n, v)| (n.trim(), *op, v)))
+        .ok_or_else(|| format!("Expected {}", ops.join(" or ")))
 }
 
 fn parse(text: &str, vars: &Variables, effect: bool) -> Result<Vec<Operation>, String> {
     if text.trim().is_empty() {
         return Ok(vec![]);
     }
-    let ops: &[&str] = if effect {
-        &["+=", "-=", "="]
-    } else {
-        &["==", "!=", ">=", "<=", ">", "<"]
-    };
     text.split(',')
         .map(|item| {
-            let (name, op, literal) = ops
-                .iter()
-                .find_map(|op| item.split_once(op).map(|(n, v)| (n.trim(), *op, v)))
-                .ok_or_else(|| format!("Expected {}", ops.join(" or ")))?;
+            let (name, op, literal) = parts(item, effect)?;
             let initial = vars
                 .get(name)
                 .ok_or_else(|| format!("Define {name} in Variables first"))?;

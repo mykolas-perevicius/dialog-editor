@@ -121,6 +121,7 @@ impl Graph {
     pub fn target(&mut self, id: &str, option: &str, destination: String) {
         self.update(id, |n| {
             if let Some(c) = n.choices.iter_mut().find(|c| c.id == option) {
+                c.deleted_target = None;
                 c.target = (!destination.is_empty()).then_some(destination);
             }
         });
@@ -141,14 +142,28 @@ impl Graph {
                 std::mem::take(&mut n.cast),
             )
         });
-        self.0.retain(|n| !ids.contains(&n.id));
+        let removed: HashMap<_, _> = self
+            .0
+            .iter()
+            .filter(|n| ids.contains(&n.id))
+            .map(|n| (n.id.clone(), n.title.clone()))
+            .collect();
+        self.0.retain(|n| !removed.contains_key(&n.id));
         if let (Some(first), Some(vars)) = (self.0.first_mut(), vars) {
             (first.variables, first.cast) = vars;
         }
         for n in &mut self.0 {
-            n.outputs.retain(|id| !ids.contains(id));
+            n.outputs.retain(|id| {
+                if let Some(title) = removed.get(id) {
+                    n.deleted_outputs.push(title.clone());
+                    false
+                } else {
+                    true
+                }
+            });
             for c in &mut n.choices {
-                if c.target.as_ref().is_some_and(|id| ids.contains(id)) {
+                if let Some(title) = c.target.as_ref().and_then(|id| removed.get(id)) {
+                    c.deleted_target = Some(title.clone());
                     c.target = None;
                 }
             }
@@ -200,11 +215,13 @@ impl Graph {
                 if matches!(n.kind, NodeKind::Start | NodeKind::Dialog)
                     && !n.outputs.iter().any(|id| id == target)
                 {
+                    n.deleted_outputs.pop();
                     n.outputs.push(target.into());
                 }
             }),
             ConnectionSource::Choice { node_id, choice_id } => self.update(node_id, |n| {
                 if let Some(c) = n.choices.iter_mut().find(|c| c.id == *choice_id) {
+                    c.deleted_target = None;
                     c.target = Some(target.into());
                 }
             }),

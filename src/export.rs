@@ -19,10 +19,11 @@ fn html(nodes: &[DialogNode]) -> Result<String, &'static str> {
 }
 
 pub fn download(nodes: &[DialogNode]) -> Result<(), &'static str> {
-    save(&html(nodes)?).map_err(|_| "Download unavailable. Allow downloads and try again.")
+    save(&html(nodes)?, "story.html", "text/html")
+        .map_err(|_| "Download unavailable. Allow downloads and try again.")
 }
 
-fn save(page: &str) -> Result<(), wasm_bindgen::JsValue> {
+pub fn save(page: &str, filename: &str, mime: &str) -> Result<(), wasm_bindgen::JsValue> {
     use wasm_bindgen::{JsCast, closure::Closure};
     let window = web_sys::window().ok_or("window")?;
     let document = window.document().ok_or("document")?;
@@ -31,11 +32,11 @@ fn save(page: &str) -> Result<(), wasm_bindgen::JsValue> {
         .dyn_into::<web_sys::HtmlAnchorElement>()?;
     let parts = js_sys::Array::of1(&page.into());
     let options = web_sys::BlobPropertyBag::new();
-    options.set_type("text/html;charset=utf-8");
+    options.set_type(&format!("{mime};charset=utf-8"));
     let blob = web_sys::Blob::new_with_str_sequence_and_options(&parts, &options)?;
     let url = web_sys::Url::create_object_url_with_blob(&blob)?;
     link.set_href(&url);
-    link.set_download("story.html");
+    link.set_download(filename);
     link.click();
     let release = Closure::once_into_js(move || {
         let _ = web_sys::Url::revoke_object_url(&url);

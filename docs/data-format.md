@@ -63,3 +63,7 @@ Each choice may include a `condition` string and an `effect` string. Empty rule 
 ## Speakers
 
 An optional `cast` object on the first node maps exact speaker names to a six-digit hex `color` and an optional embedded `portrait` data URL (PNG or JPEG). Nodes still refer to each speaker by name. The first remaining node inherits the cast after deletion. Empty casts are omitted. Progress in an exported HTML story stays in browser storage and never changes the author’s JSON.
+
+## Deleted destinations
+
+Deleting nodes still removes their incoming links. The optional `deleted_outputs` array and a choice’s optional `deleted_target` retain old titles for Story check. They are omitted when empty. Reconnecting a choice clears its notice. A new linear link clears one removed-output notice, or the inspector can dismiss the notices. Undo restores the original links.

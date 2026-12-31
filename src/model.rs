@@ -29,6 +29,8 @@ pub struct DialogNode {
     pub text: String,
     #[serde(default)]
     pub outputs: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub deleted_outputs: Vec<String>,
     #[serde(default, skip_serializing_if = "crate::rules::Variables::is_empty")]
     pub variables: crate::rules::Variables,
     #[serde(default, skip_serializing_if = "Cast::is_empty")]
@@ -47,6 +49,7 @@ impl DialogNode {
             speaker: None,
             text: String::new(),
             outputs: Vec::new(),
+            deleted_outputs: vec![],
             variables: Default::default(),
             cast: Default::default(),
             choices: if kind == NodeKind::Choice {
@@ -72,6 +75,7 @@ impl DialogNode {
             speaker,
             text,
             outputs: Vec::new(),
+            deleted_outputs: vec![],
             variables: Default::default(),
             cast: Default::default(),
             choices: if kind == NodeKind::Choice {
@@ -93,6 +97,8 @@ pub struct ChoiceOption {
     pub effect: String,
     #[serde(default)]
     pub target: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deleted_target: Option<String>,
 }
 
 impl ChoiceOption {
@@ -103,6 +109,7 @@ impl ChoiceOption {
             condition: String::new(),
             effect: String::new(),
             target: None,
+            deleted_target: None,
         }
     }
 }
@@ -200,6 +207,7 @@ pub fn sample_dialog() -> Vec<DialogNode> {
             condition: String::new(),
             effect: String::new(),
             target: None,
+            deleted_target: None,
         },
         ChoiceOption {
             id: Uuid::new_v4().to_string(),
@@ -207,6 +215,7 @@ pub fn sample_dialog() -> Vec<DialogNode> {
             condition: String::new(),
             effect: String::new(),
             target: None,
+            deleted_target: None,
         },
         ChoiceOption {
             id: Uuid::new_v4().to_string(),
@@ -214,6 +223,7 @@ pub fn sample_dialog() -> Vec<DialogNode> {
             condition: String::new(),
             effect: String::new(),
             target: None,
+            deleted_target: None,
         },
     ];
 

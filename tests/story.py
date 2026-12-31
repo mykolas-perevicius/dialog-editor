@@ -20,7 +20,7 @@ def shot(page, name):
 
 
 def rules_and_export(page, browser):
-    page.locator(".variables:not(.twee) summary").click()
+    page.locator(".variables:not(.twee):not(.sources) summary").click()
     for key, value in [("coins", "3"), ("hasMap", "false")]:
         page.get_by_label("Variable name").fill(key)
         page.get_by_label("Initial value").fill(value)

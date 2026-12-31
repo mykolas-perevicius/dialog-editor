@@ -96,6 +96,7 @@ body, html, #main, .app-shell {
 }
 
 .node-kind {
+    flex-shrink: 0;
     display: inline-flex;
     align-items: center;
     padding: 0.1rem 0.35rem;
@@ -452,3 +453,23 @@ button.book:hover { border-color:#9adacb; background:#1c3148; }
 .cast input[type=color] {height:44px;padding:4px}
 .cast img,.node-speaker img,.player h2 img {width:2.6rem;height:2.6rem;vertical-align:middle;margin-right:.6rem;border-radius:50%}
 .node-speaker img {width:1.65rem;height:1.65rem}
+
+.live-check { margin: .35rem 0 .8rem; background:#17263b; border:1px solid #354866; border-radius:.7rem; overflow:hidden; }
+.live-check p {padding:0 .85rem; font-size:.9rem;}
+.live-check button,.runner button,.report button { min-height:44px; }
+.audit-toggle { display:flex; justify-content:space-between; align-items:center; width:100%; background:transparent; }
+.audit-toggle:hover, .audit-toggle[aria-expanded=true] { background:#254464; }
+.audit-toggle span {color:#94e2ce; font-size:.8rem;}
+.findings {max-height:32vh; overflow:auto; }
+button.finding {background:#1c2f48; display:block; border-top:1px solid #34465f; width:100%; text-align:left; padding:.8rem; overflow-wrap:anywhere;}
+.finding strong,.finding span {display:block;}
+.finding span {color:#ffd392; margin-top:.4rem; font-weight:400; font-size:.9rem; line-height:1.35;}
+.run-paths {margin:.75rem;}
+.runner {display:flex; align-items:flex-end; gap:.85rem;margin:1.4rem 0;}
+.runner input {display:block;min-height:44px;margin:.35rem 0 0;}
+.runner label {width:40%;}
+.coverage {padding:1rem;border-left:3px solid #78d5bb;background:#153342;border-radius:.5rem;}
+.coverage strong {color:#9ce9ce;}
+.player article button.guided {border:2px solid #89e9c6; background:#15574f;}
+.node-card.selected {z-index:1;}
+@media(max-width:740px){.live-check{order:-3;}.selection-tools{z-index:4;}}

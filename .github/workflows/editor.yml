@@ -58,7 +58,7 @@ jobs:
           python -m http.server 4185 --bind 127.0.0.1 --directory web >/dev/null 2>&1 &
           curl -fsS --retry-connrefused --retry 5 "$EDITOR_URL" >/dev/null
           failed=0
-          for suite in browser recovery story evening studio benchmark; do
+          for suite in browser recovery story evening studio checks benchmark; do
             echo "::group::$suite"
             python "tests/$suite.py" || failed=1
             echo "::endgroup::"
